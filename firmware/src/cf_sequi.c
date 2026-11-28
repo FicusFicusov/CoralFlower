@@ -1767,6 +1767,10 @@ static void sq_home_poll(void)                   /* every frame */
         sqk.song = 1;                            /* (the song's page: PLAY on HOME plays the song) */
     if (sqk.song && !sq_st.song.n)               /* (its blocks all removed since) */
         sqk.song = 0;
+    if (sq_screen(cu.scr))
+        cf_clock_target = squ.pat == SQ_SONGPG && !sq_st.song.n ? 0xFFu : squ.pat;
+    else
+        cf_clock_target = sqk.song ? SQ_NPAT : sqk.last;
     {                                            /* .. kept with the settings for the next power-on (sq_resume) */
         uint8_t r = sqk.song ? (uint8_t)(CF_RESUME_ON | CF_RESUME_SONG | (squ.slot < sq_st.song.n ? squ.slot : 0u))
                   : sqk.last < SQ_NPAT ? (uint8_t)(CF_RESUME_ON | sqk.last) : 0u;

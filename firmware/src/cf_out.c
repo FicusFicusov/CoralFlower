@@ -294,9 +294,13 @@ static struct {
 #include "cr_midi.c"                             /* (MIDI in's pure part: the clock's follower, the channels' map) */
 /* MIDI clock in (GLO > MIDI > CLOCK IN, cf_midi_in): while its pulses come, they run the beat (a pulse is 1/24 of
  * one) instead of the tempo, so the metronome, the arpeggiator and the sequencer follow the other instrument */
+enum { CF_CLOCK_LOCAL, CF_CLOCK_START, CF_CLOCK_PLAY, CF_CLOCK_PAUSED, CF_CLOCK_CONTINUE };
+static volatile uint8_t cf_clock_target = 0xFF;  /* UI -> audio: selected pattern, SQ_NPAT for song, 0xFF for beat only */
 static struct {
     crm_clock_t f;               /* (cr_midi.c's tempo follower) */
-    uint32_t pulses;             /* come since the last block */
+    uint8_t transport;           /* command waiting for a clock, playing, paused, or local timing */
+    uint8_t target;              /* playback selection latched at Start */
+    uint8_t resume_pattern;      /* paused with a pattern (otherwise just the beat) */
     uint32_t last_ms;            /* the last one (cf_now_ms) */
     uint8_t active;              /* pulses within the last 300 ms */
     uint16_t bpm;                /* the tempo they make (0: none yet) */
@@ -315,7 +319,7 @@ static void cfm_tick(uint32_t n, uint32_t pulses)
         cfm.beats_done++;
         cfm.beat_ms = cf_now_ms;
     }
-    if (cfx_in.active) {                         /* the clock's pulses: FS x 60 / 24 each */
+    if (cfx_in.active || cfx_in.transport == CF_CLOCK_PLAY) {   /* the clock's pulses: FS x 60 / 24 each */
         cfm.acc += pulses * (FS * 60u / 24u);
     } else {
         cfm.acc += n * cfm.bpm;
@@ -463,6 +467,75 @@ static void cf_xq_put(uint32_t note, uint32_t down, uint32_t ms)
     cf_xq_w = w + 1u;
 }
 
+/* Transport and clocks share a FIFO. Apply each pulse before consuming the next command, including when
+ * Start, several clocks and Stop arrive in one audio block. Tempo acquisition is independent of position. */
+static void cf_midi_pulse(uint32_t ms)
+{
+    int bpm = crm_clock_pulse(&cfx_in.f, ms);
+    if (bpm)
+        cfx_in.bpm = cfm.bpm = (uint16_t)bpm;
+    cfx_in.last_ms = cf_now_ms;
+    cfx_in.active = cfx_in.bpm != 0;
+    if (cfx_in.transport == CF_CLOCK_START) {
+        if (cfx_in.target < SQ_NPAT || (cfx_in.target == SQ_NPAT && sq_st.song.n))
+            sqp_setup(cfx_in.target, 0);
+        cfx_in.transport = CF_CLOCK_PLAY;
+        cfm_restart();
+        cfm.running = 1;
+        cfm_tick(0, 0);                          /* set the grid before tick zero starts any track arpeggios */
+        if (sqp.on)
+            sqp_now();                           /* the next pulse advances four ticks */
+        return;
+    }
+    if (cfx_in.transport == CF_CLOCK_PAUSED)
+        return;
+    if (cfx_in.transport == CF_CLOCK_CONTINUE) {
+        sqp.on = cfx_in.resume_pattern;
+        cfm.running = 1;
+        cfx_in.transport = CF_CLOCK_PLAY;
+    }
+    if (cfx_in.active || cfx_in.transport == CF_CLOCK_PLAY) {
+        cfm_tick(0, 1);
+        sqp_tick(0, 1);
+        dmp_tick(0, 1);
+    }
+}
+
+static void cf_midi_transport(uint32_t status)
+{
+    if (status == 0xFBu) {
+        if (cfx_in.transport == CF_CLOCK_PAUSED) {
+            cfx_in.transport = CF_CLOCK_CONTINUE;
+            return;
+        }
+        if (cfx_in.transport != CF_CLOCK_LOCAL)
+            return;
+        if (sqp.on) {
+            cfx_in.transport = CF_CLOCK_PLAY;
+            return;
+        }
+        status = 0xFAu;                          /* no saved position: Continue from the beginning */
+    }
+    if (status == 0xFAu) {
+        sqp_stop();
+        dmp_stop();
+        cfx_in.target = cf_clock_target;
+        cfx_in.transport = CF_CLOCK_START;
+    } else if (status == 0xFCu) {
+        if (cfx_in.transport == CF_CLOCK_CONTINUE || cfx_in.transport == CF_CLOCK_PAUSED) {
+            cfx_in.transport = CF_CLOCK_PAUSED;  /* repeated Stop retains the saved cursor */
+            return;
+        }
+        int beat_only = cfm.running && !sqp.on && !dmp.on;
+        cfx_in.resume_pattern = sqp.on && !sqp.cin;
+        cfx_in.transport = cfx_in.resume_pattern || beat_only ? CF_CLOCK_PAUSED : CF_CLOCK_LOCAL;
+        sqp_halt();                              /* releases and ends a take; keeps the next event and queued pattern */
+        dmp_stop();
+    } else
+        return;
+    cfm.running = cfm.click = 0;
+}
+
 /* usb.c's midi_in_q (USB and TRS) is drained here: notes on the chord / bass channels play the parts directly
  * (cr_midi.c crm_map, ChoralRoot's), with the pedal, bend and controllers (midi_event above) */
 static uint8_t cfx_direct;                       /* NOTES IN was Direct at the last look (cf_midi_in) */
@@ -490,20 +563,10 @@ static void cf_midi_in(void)
         if (status >= 0xF8u) {                   /* MIDI clock in (CLOCK IN On): the pulses, start, continue, stop */
             if (!cfp_cfg.clock_in)
                 continue;
-            if (status == 0xF8u) {
-                int b = crm_clock_pulse(&cfx_in.f, midi_in_ms[at]);
-                if (b) {
-                    cfx_in.bpm = (uint16_t)b;
-                    cfm.bpm = (uint16_t)b;
-                }
-                cfx_in.pulses++;
-                cfx_in.last_ms = cf_now_ms;
-            } else if (status == 0xFAu || status == 0xFBu) {   /* start / continue: from beat 1 */
-                cfm_restart();
-                cfm.running = 1;
-            } else if (status == 0xFCu) {        /* stop */
-                cfm.running = 0;
-            }
+            if (status == 0xF8u)
+                cf_midi_pulse(midi_in_ms[at]);
+            else
+                cf_midi_transport(status);
             continue;
         }
         if (cfp_cfg.notes_in != CF_NI_DIRECT && (status & 0xE0u) == 0x80u) {   /* a note on or off: IN CH's, or any
@@ -595,6 +658,7 @@ static void cf_apply(const cf_ev_in_t *e)
     case CFE_TEMPO: cfm.bpm = (uint16_t)(e->v < 30 ? 30 : e->v > 300 ? 300 : e->v); break;
     case CFE_SIG: cfm.beats = (uint8_t)(e->v < 1 ? 1 : e->v > 12 ? 12 : e->v); break;
     case CFE_TRANSPORT:
+        cfx_in.transport = CF_CLOCK_LOCAL;
         if (e->v)
             cfm_restart();
         cfm.running = (uint8_t)(e->v != 0);
@@ -634,24 +698,22 @@ static void cf_audio_block(uint32_t n)
         cf_apply(&cf_evq[cf_evq_r % CF_EVQ]);
         cf_evq_r++;
     }
+    if (!cfp_cfg.clock_in)
+        cfx_in.transport = CF_CLOCK_LOCAL;
     cf_midi_in();
     cf_ms_rem += n * 1000u;
     while (cf_ms_rem >= FS) {
         cf_ms_rem -= FS;
         cf_now_ms++;
     }
-    {
-        uint32_t pulses = cfx_in.pulses;         /* (MIDI clock in: the pulses come since the last block) */
-        cfx_in.pulses = 0;
-        cfx_in.active = cfp_cfg.clock_in && cfx_in.bpm && (uint32_t)(cf_now_ms - cfx_in.last_ms) < 300u;
-        cfa_tick(n);                             /* (the arpeggiator: its steps, its strum) */
-        sqp_arp_tick(n);                         /* (the sequencer's tracks' with ARP on) */
-        sqp_pre_watch();                         /* (since REC went down, before a take begins) */
-        sqp_tick(n, pulses);                     /* (the sequencer) */
-        dmp_tick(n, pulses);                     /* (.. or the drum machine's rhythm) */
-        cfm_tick(n, pulses);
-        cf_clock_out();
-    }
+    cfx_in.active = cfp_cfg.clock_in && cfx_in.bpm && (uint32_t)(cf_now_ms - cfx_in.last_ms) < 300u;
+    cfa_tick(n);
+    sqp_arp_tick(n);
+    sqp_pre_watch();
+    sqp_tick(n, 0);
+    dmp_tick(n, 0);
+    cfm_tick(n, 0);
+    cf_clock_out();
 }
 
 /* ---------------------------------------------------- what the UI reads --- */
