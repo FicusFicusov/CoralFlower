@@ -735,7 +735,7 @@ static void sqp_tick1(void)
     sqp_now();
 }
 
-static void sqp_stop(void)
+static void sqp_halt(void)
 {
     if (!sqp.on)
         return;
@@ -748,7 +748,7 @@ static void sqp_stop(void)
     sqp.on = 0;
     sqp.click = 0;
     sqp.cin = 0;
-    sqp.next = 0xFF;
+    sqp.dn = 0;
     if (sqp.rec != 0xFFu && sqp.ropen) {         /* (the take's last chord ends with the stop) */
         sqr_ev_t e;
         e.kind = 2;
@@ -763,6 +763,13 @@ static void sqp_stop(void)
     sqp.rlim = 0;
     cfm.running = 0;
 }
+static void sqp_stop(void)
+{
+    sqp_halt();
+    sqp.next = 0xFF;
+    cfx_in.transport = CF_CLOCK_LOCAL;
+}
+
 /* PLAY: pattern pat round, or (pat SQ_NPAT) the song from place slot; cin: after a bar of count-in. sqp_setup: all
  * but the beat (a rhythm's take, cf_drum.c dmp_take_over, keeps the beat where it is) */
 static void dmp_stop(void);
@@ -816,7 +823,7 @@ static void sqp_tick(uint32_t n, uint32_t pulses)
     if (sqp_pre.on && sqp.rec != 0xFFu && sqp.cin < SQ_PPQN / 4u)
         sqp_pre_flush();
     sqp_rec_watch();
-    if (cfx_in.active) {
+    if (cfx_in.active || cfx_in.transport == CF_CLOCK_PLAY) {
         for (k = 0; k < pulses * (SQ_PPQN / 24u); k++)
             sqp_tick1();
         return;

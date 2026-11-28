@@ -171,6 +171,174 @@ static void check_clear_cue(unsigned change)
     CHECK(!memcmp(&cleared, &sq_st.pat[0], sizeof cleared), "redo restores the clear and its range");
 }
 
+static int trs_input;
+
+static void realtime(unsigned status)
+{
+    if (trs_input)
+        um_byte(status);
+    else if (!web_midi_in(0x0Fu | status << 8))
+        CHECK(0, "USB MIDI input queue full");
+}
+
+static void clocks(unsigned count, unsigned ms)
+{
+    while (count--) {
+        realtime(0xF8);
+        web_step(ms);
+    }
+}
+
+static void check_midi_transport(void)
+{
+    tap_button(EMU_B_GLO);
+    turn_knob(EMU_E_SELECT, 1);
+    turn_knob(EMU_E_K1, -1);                     /* MIDI OUT Off, CLOCK In, notes only on channel 2 */
+    turn_knob(EMU_E_K2, 1);
+    turn_knob(EMU_E_K4, 2);
+    tap_button(EMU_B_HOME);
+    realtime(0xFB);                              /* no cursor and no recorded pattern yet */
+    clocks(2, 15);
+    CHECK(!sqp.on && cfm.running, "empty HOME follows the beat alone");
+    realtime(0xFC);
+    web_step(20);
+    tap_button(EMU_B_SEQ);
+    tap_button(EMU_B_SEQ);
+    turn_knob(EMU_E_SELECT, 1);
+    tap_button(EMU_B_EDIT);
+    tap_key(7);
+    turn_knob(EMU_E_SELECT, (int)(SQ_ST(sq_cur()) / 2) - squ.step);
+    tap_key(9);
+    tap_button(EMU_B_SAVE);
+    tap_button(EMU_B_HOME);
+    web_step(150);
+    CHECK(sq_st.pat[1].nev == 2 && sqk.last == 1 && !sqp.on, "recorded pattern B selected from HOME");
+
+    unsigned serial = sqp.dser;
+    realtime(0xF8);                              /* precedes Start in the same block */
+    realtime(0xFA);
+    web_step(250);
+    CHECK(!sqp.on && sqp.dser == serial, "Start waits for its first clock");
+    clocks(1, 20);
+    CHECK(sqp.on && sqp.pat == 1 && !sqp.t && sqp.dser == serial + 1, "first pulse plays B at zero once");
+    clocks(24, 20);
+    CHECK(sqp.t == SQ_PPQN && cfm.beats_done == 2 && !cfm.acc, "25th clock lands on beat two");
+    web_step(600);
+    CHECK(!cfx_in.active && sqp.t == SQ_PPQN && !cfm.acc, "clock loss freezes both positions");
+    realtime(0xF8);
+    realtime(0xFC);
+    realtime(0xF8);
+    web_step(30);
+    unsigned next = sqp.nu, phase = cfm.acc;
+    CHECK(!sqp.on && !cfm.running && sqp.t == SQ_PPQN + 4, "only the clock before Stop advances");
+    CHECK(!sqp.n && !sqp.nb && !sqp.ln && !sqp.aon && !sqp.doff, "Stop releases sequencer notes");
+    clocks(12, 10);
+    realtime(0xFC);
+    realtime(0xFB);
+    web_step(350);
+    CHECK(!sqp.on && sqp.t == SQ_PPQN + 4 && sqp.nu == next && cfm.acc == phase, "Continue waits at saved position");
+    clocks(1, 17);
+    CHECK(sqp.on && sqp.pat == 1 && sqp.t == SQ_PPQN + 8 && cfm.acc == phase * 2 &&
+          sqp.dser == serial + 1, "Continue advances the next clock without retriggering the downbeat");
+    realtime(0xFB);                              /* already playing */
+    clocks(1, 23);
+    CHECK(sqp.t == SQ_PPQN + 12, "repeated Continue preserves phase");
+
+    clocks(21, 20);
+    CHECK(sqp.t == 2 * SQ_PPQN && sqp.dser == serial + 2, "mid-bar chord sounds exactly on beat three after Continue");
+
+    realtime(0xFA);
+    realtime(0xF8);
+    realtime(0xF8);
+    realtime(0xFC);
+    web_step(30);
+    CHECK(!sqp.on && sqp.t == 4 && sqp.dser == serial + 3, "batched restart sounds zero once, then stops at 4");
+    realtime(0xFB);
+    clocks(95, 10);
+    CHECK(sqp.nbar == 1 && !sqp.t && sqp.dser == serial + 4, "resume reaches the silent second bar on time");
+    clocks(3 * 96, 10);
+    CHECK(sqp.nbar == 4 && !sqp.bar && !sqp.t && sqp.dser == serial + 5, "four-bar pattern wraps back to its first note");
+    realtime(0xFC);
+    web_step(25);
+    CHECK(web_midi_out_take() == 0, "MIDI OUT Off suppresses all output");
+
+    /* While paused, select empty C in the editor. Continue belongs to B; a new Start takes C. */
+    tap_button(EMU_B_SEQ);
+    tap_button(EMU_B_SEQ);
+    turn_knob(EMU_E_SELECT, 1);
+    realtime(0xFB);
+    clocks(1, 20);
+    CHECK(sqp.on && sqp.pat == 1 && sqp.nbar == 4 && sqp.t == 4, "Continue keeps B after selection changes");
+    realtime(0xFA);
+    clocks(1, 20);
+    CHECK(sqp.on && sqp.pat == 2 && !sqp.nbar && !sqp.t, "Start takes the newly selected pattern C");
+    realtime(0xFC);
+    web_step(20);
+    turn_knob(EMU_E_SELECT, SQ_NPAT);             /* append B twice; the UI frame is now on the second slot */
+    tap_key(3);
+    tap_key(3);
+    CHECK(sq_st.song.n == 2 && squ.slot == 1, "two song slots prepared");
+    realtime(0xFA);
+    clocks(1, 20);
+    CHECK(sqp.song && !sqp.slot && sqp.pat == 1 && !sqp.t, "song Start begins with its first slot");
+    realtime(0xFC);
+    web_step(20);
+    turn_knob(EMU_E_SELECT, 1 - SQ_NPAT);
+    tap_button(EMU_B_HOME);
+
+    tap_button(EMU_B_GLO);
+    turn_knob(EMU_E_K1, 1);                      /* MIDI OUT On, Clock still In */
+    realtime(0xFA);
+    clocks(1, 20);
+    CHECK(sqp.n && sqp.pat == 1, "Stop test begins with a sounding chord");
+    realtime(0xFC);
+    web_step(20);
+    unsigned notes = 0, offs = 0, outgoing_rt = 0;
+    for (uint32_t packet; (packet = web_midi_out_take()) != 0;) {
+        unsigned status = (packet >> 8) & 0xFFu;
+        notes += (status >> 4) == 9;
+        offs += (status >> 4) == 8;
+        outgoing_rt += status >= 0xF8;
+    }
+    CHECK(notes && offs && !outgoing_rt, "sequenced notes can go out without echoing real-time input");
+
+    realtime(0xFA);
+    realtime(0xFC);
+    clocks(1, 30);
+    CHECK(!sqp.on && !cfm.running, "Stop before the downbeat cancels the pending Start");
+    CHECK(!um.drops, "TRS MIDI input did not overflow");
+
+    turn_knob(EMU_E_K2, -1);                     /* CLOCK Off: internal transport */
+    tap_button(EMU_B_HOME);
+    realtime(0xFA);
+    clocks(1, 30);
+    CHECK(!sqp.on, "MIDI Start ignored in internal-clock mode");
+    tap_button(EMU_B_PLAY);
+    unsigned tick = sqp.t;
+    realtime(0xFC);
+    web_step(80);
+    CHECK(sqp.on && sqp.t > tick, "panel PLAY runs internally and ignores external Stop");
+    tap_button(EMU_B_PLAY);
+    CHECK(!sqp.on, "panel STOP works on internal clock");
+
+    tap_button(EMU_B_GLO);
+    turn_knob(EMU_E_K2, 1);
+    turn_knob(EMU_E_K2, 1);                      /* CLOCK Out */
+    while (web_midi_out_take()) {}
+    tap_button(EMU_B_HOME);
+    tap_button(EMU_B_PLAY);
+    web_step(150);
+    tap_button(EMU_B_PLAY);
+    unsigned start = 0, stop = 0, pulse = 0;
+    for (uint32_t packet; (packet = web_midi_out_take()) != 0;) {
+        unsigned status = (packet >> 8) & 0xFFu;
+        start += status == 0xFA;
+        stop += status == 0xFC;
+        pulse += status == 0xF8;
+    }
+    CHECK(start == 1 && stop == 1 && pulse > 1, "panel transport still sends clock in master mode");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -186,6 +354,8 @@ int main(int argc, char **argv)
     else if (str_eq(argv[1], "copy-cancel-rec")) check_rhythm_copy(0, EMU_B_REC);
     else if (str_eq(argv[1], "sel-bars")) check_clear_cue(CHANGE_BARS);
     else if (str_eq(argv[1], "sel-position")) check_clear_cue(CHANGE_POSITION);
+    else if (str_eq(argv[1], "midi-transport")) check_midi_transport();
+    else if (str_eq(argv[1], "trs-transport")) { trs_input = 1; check_midi_transport(); }
     else if (str_eq(argv[1], "sel-drum")) check_clear_cue(CHANGE_DRUM);
     else {
         fprintf(stderr, "unknown gesture scenario: %s\n", argv[1]);
