@@ -103,6 +103,7 @@ static void split_shift(int64_t d)               /* (cr_cpu1.h's stub: core 1's 
 void web_load_model(uint32_t milli)              /* cf_headless CF_LOADMODEL: the ISR's clock (emu_hal_fw.h) */
 {
     emu_split_shift = milli ? split_shift : 0;
+    emu_split_clock = milli ? perf_instr : emu_split_clock;   /* (the split's clock: the model needs it, perf or not) */
     uint64_t a, b, lo = ~(uint64_t)0;
     uint32_t k, r;
     for (r = 0; r < 8u; r++) {                    /* a read's own cost: the least of a few runs */

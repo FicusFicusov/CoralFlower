@@ -103,7 +103,9 @@ static void cf_boot_note(void);    /* as coralflower.c */
 #define CR_C1_OFF_DEFAULT 0                           /* as coralflower.c: the second core from power-on */
 #endif
 #define CR_C1_PARTS (1u << 0)                         /* as coralflower.c: core 1 renders the chords alone */
+#ifndef CF_CHORD_POLY
 #define CF_CHORD_POLY 12u                             /* as coralflower.c */
+#endif
 #define CF_PART_POLY 8u
 #define mix_block fx_mix_block                        /* fx.c's mix; audio.c gets ChoralRoot's below */
 #ifndef FM6_POLY

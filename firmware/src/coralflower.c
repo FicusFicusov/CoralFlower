@@ -84,9 +84,11 @@ static void cf_boot_note(void);            /* (cf_fx.c) */
 #endif
 #define CR_C1_PARTS (1u << 0)    /* fx.c: core 1 renders the chords alone; core 0 the bass, the LAYER, the drums,
                                   * the tail, the effects and the master */
+#ifndef CF_CHORD_POLY
 #define CF_CHORD_POLY 12u        /* voice.c: the chords' voices while core 1 renders them, fixed (not by the load):
                                   * a new chord's notes and the last chord's tails both sound (the owner: "12 на
                                   * аккордовый слой"); the other parts keep CF_PART_POLY */
+#endif
 #define CF_PART_POLY 8u
 #ifndef CV_ROWS
 #define CV_ROWS 120u             /* gfx.c's canvas: CoralFlower's framebuffer lives in it (cf_fb.c) */
