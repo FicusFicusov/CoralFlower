@@ -186,6 +186,9 @@ static inline int fm1_cpu1_run(void (*fn)(uint32_t), uint32_t arg)
 
 /* 0 = done; -1 = it did not finish in 8 ms, -2 = core 1 faulted: core 1 is held from now on (the caller does the
  * work: a job partly done is never rerun on its state, the caller renders the block from what core 0 owns) */
+/* data handed between the cores outside the job mailbox (CoralFlower cf_fxq.c: a flag after its samples): the stores
+ * before it reach the shared caches first, and the loads after it see them */
+static inline __attribute__((always_inline)) void fm1_c1_barrier(void) { FM1_C1_SYNC(); }
 static inline int fm1_cpu1_wait(void)
 {
     uint32_t t0 = FM1_C1_T4;

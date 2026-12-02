@@ -9,9 +9,9 @@
  * waits for core 1 (fx.c mix_parts_split, fxq_early), as soon as core 1's chain is done: that work no longer follows
  * the join. Same work, same order of MASTER's own state, so the samples stay bit for bit */
 #ifdef CF_FX_PIPE
-#ifdef FM1_C1_SYNC
-#define FXQ_SYNC() FM1_C1_SYNC()                        /* (the cores share the caches: the chain's samples before its
-                                                         * flag, the flag before core 0 reads them) */
+#ifdef FM1_HAVE_CPU1
+#define FXQ_SYNC() fm1_c1_barrier()                     /* (hal/fm1_cpu1.h: the chain's samples before its flag, the
+                                                         * flag before core 0 reads them) */
 #else
 #define FXQ_SYNC() __asm__ volatile("" ::: "memory")
 #endif
