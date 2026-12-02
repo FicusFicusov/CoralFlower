@@ -68,7 +68,8 @@ static void cf_boot_note(void);            /* (cf_fx.c) */
 #define FELUCCA_QUAD 0
 #endif
 #ifndef FM6_POLY
-#define FM6_POLY 8
+#define FM6_POLY 12              /* (eng_fm6.c's state is NVOICE voices; voice.c caps parts other than the chords at
+                                  * CF_PART_POLY) */
 #endif
 #define FM6_PLAIN_NAMES 1        /* eng_fm6.c: "PAD", not "FM PAD" (the screens show the engine before the name) */
 #ifndef CR_FX
@@ -81,8 +82,12 @@ static void cf_boot_note(void);            /* (cf_fx.c) */
 #ifndef CR_C1_OFF_DEFAULT
 #define CR_C1_OFF_DEFAULT 0      /* cr_cpu1.h: the second core works from power-on (no Options page here) */
 #endif
-#define CR_C1_PARTS ((1u << 0) | (1u << 2))   /* fx.c: core 1 renders the chords and the LAYER; core 0 the bass,
-                                  * the drums, the tail, the effects and the master */
+#define CR_C1_PARTS (1u << 0)    /* fx.c: core 1 renders the chords alone; core 0 the bass, the LAYER, the drums,
+                                  * the tail, the effects and the master */
+#define CF_CHORD_POLY 12u        /* voice.c: the chords' voices while core 1 renders them, fixed (not by the load):
+                                  * a new chord's notes and the last chord's tails both sound (the owner: "12 на
+                                  * аккордовый слой"); the other parts keep CF_PART_POLY */
+#define CF_PART_POLY 8u
 #ifndef CV_ROWS
 #define CV_ROWS 120u             /* gfx.c's canvas: CoralFlower's framebuffer lives in it (cf_fb.c) */
 #endif

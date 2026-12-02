@@ -576,16 +576,18 @@ static int fm6_playing(const track_t *t, uint32_t i)
     return 0;
 }
 
+static uint32_t trk_nvoice(const track_t *t);          /* (voice.c) */
 /* POLY: the voice for a key (chooseNote): free over key-up over the same note, the oldest key first */
 static uint32_t fm6_alloc(track_t *t, uint32_t note)
 {
     fm6_part_t *P = FM6P(t);
-    uint32_t k, best, i;
+    uint32_t k, best, i, np = trk_nvoice(t);           /* (the part's own cap: CoralFlower's chords 12, the others 8) */
     int32_t bs = -1;
     if (!P)
         return 0;
-    k = best = P->pt.rr % FM6_POLY;
-    for (i = 0; i < FM6_POLY; i++) {                     /* (Dexed's 16; ChoralRoot may cap it: FM6_POLY) */
+    np = np > FM6_POLY ? FM6_POLY : np ? np : 1u;
+    k = best = P->pt.rr % np;
+    for (i = 0; i < np; i++) {                           /* (Dexed's 16; ChoralRoot may cap it: FM6_POLY) */
         int32_t sc = (fm6_playing(t, k) ? 0 : 4) + (t->v[k].gate ? 0 : 2) + (P->v[k].played && t->v[k].note == note);
         if (voice_tight && fm6_playing(t, k) && !t->v[k].gate)
             sc = 7 + (P->v[k].played && t->v[k].note == note);   /* (the core near its end: a release tail before a free
@@ -594,9 +596,9 @@ static uint32_t fm6_alloc(track_t *t, uint32_t note)
             best = k;
             bs = sc;
         }
-        k = (k + 1u) % FM6_POLY;
+        k = (k + 1u) % np;
     }
-    P->pt.rr = (uint8_t)((best + 1u) % FM6_POLY);
+    P->pt.rr = (uint8_t)((best + 1u) % np);
     P->pt.steal = (uint8_t)fm6_playing(t, best);
     return best;
 }

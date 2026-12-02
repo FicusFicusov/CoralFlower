@@ -82,6 +82,11 @@ static void track_lfo_tick(track_t *t)
 #define VL_TARGET (VL_HALF_US * 82u / 100u)
 #endif
 #define VL_MIN 3u                                       /* (a triad always: the guard sees to the rest) */
+#ifdef CF_PART_POLY
+#define VL_MAXV CF_PART_POLY                            /* (the chords' own: trk_nvoice) */
+#else
+#define VL_MAXV VA_POLY
+#endif
 #define VL_COST_DEF 200u                                /* us a half: a voice of an engine with no estimate */
 static uint32_t vl_ticks[NSND];                         /* this half's render time per part, ticks (fx.c) */
 static uint16_t vl_vblk[NSND];                          /* .. and its voices, summed over the half's blocks */
@@ -130,12 +135,25 @@ static uint32_t vl_cap(const track_t *t)
     (void)q;
     other = o > 0 ? (uint32_t)o : 0u;                   /* (below 0: the parts' sum past the half's) */
     k = other < VL_TARGET ? (VL_TARGET - other) / vl_cost_of(t) : 0u;
-    return k < VL_MIN ? VL_MIN : k > VA_POLY ? VA_POLY : k;
+    return k < VL_MIN ? VL_MIN : k > VL_MAXV ? VL_MAXV : k;
 }
 #endif
 
-/* voices the engine may use (POLY and UNISON): its cap, else NPOLY */
+/* voices the engine may use (POLY and UNISON): its cap, else NPOLY. CoralFlower: the chords' fixed CF_CHORD_POLY
+ * while core 1 renders them alone (no other part takes from it, the load does not lower it: the guard is the last
+ * resort), the other parts at most CF_PART_POLY */
+static uint32_t trk_nvoice_part(const track_t *t);
 static uint32_t trk_nvoice(const track_t *t)
+{
+#if defined(CF_CHORD_POLY) && CR_CPU1
+    const engine_t *e = ENGINES[t->engine];
+    if (t == &trk[0] && cr_dualcore_active() && t->engine != ENGI_DRUM)
+        return CF_CHORD_POLY < e->poly ? CF_CHORD_POLY : e->poly;
+#endif
+    return trk_nvoice_part(t);
+}
+/* .. as any part (UNISON stacks this many on one note: the chords' sound does not thicken with CF_CHORD_POLY) */
+static uint32_t trk_nvoice_part(const track_t *t)
 {
     const engine_t *e = ENGINES[t->engine];
     uint32_t c;
@@ -144,6 +162,9 @@ static uint32_t trk_nvoice(const track_t *t)
         return vl_cap(t);
 #endif
     c = e->cap ? e->cap(t) : e->poly;
+#ifdef CF_PART_POLY
+    c = c > CF_PART_POLY ? CF_PART_POLY : c;
+#endif
     return !c ? NPOLY : c < NVOICE ? c : NVOICE;
 }
 
@@ -642,7 +663,7 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
  * engine's voice cap, spread by DETUNE over the same width) */
 static void mono_play(track_t *t, uint32_t note, uint32_t vel, int retrig, int glide)
 {
-    uint32_t mode = (uint32_t)t->p[P_VOICE], nv = mode == V_UNISON ? trk_nvoice(t) : 1u, i;
+    uint32_t mode = (uint32_t)t->p[P_VOICE], nv = mode == V_UNISON ? trk_nvoice_part(t) : 1u, i;
     for (i = 0; i < nv; i++) {
         voice_t *v = &t->v[i];
         int32_t k = 2 * (int32_t)i - (int32_t)(nv - 1u);   /* -7 .. 7 */
@@ -761,7 +782,7 @@ static void trk_note_off(track_t *t, uint32_t note)
     vsq_drop(t, note);                                 /* waiting for a stolen voice's fade: forget it */
     mono_remove(t, note);                              /* a mode change must not retain a released key */
     if (mode != V_POLY) {
-        uint32_t nv = mode == V_UNISON ? trk_nvoice(t) : 1u;
+        uint32_t nv = mode == V_UNISON ? trk_nvoice_part(t) : 1u;
         if (t->mono_note == note) {
             uint32_t next = mono_pick(t);
             if (next) {                                 /* fall back to a held note, legato */

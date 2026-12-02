@@ -27,7 +27,13 @@
 #define VA_NPART 2u              /* parts with a VA patch (ChoralRoot: chord, bass; CoralFlower: and its LAYER) */
 #endif
 #define VA_NSLOT (VA_NPART + CF_NTAIL)   /* .. and the tail's (core.h CF_NTAIL: after the parts', va_tr) */
+#ifndef VA_POLY
+#ifdef CF_CHORD_POLY
+#define VA_POLY CF_CHORD_POLY    /* engine_t.poly: room for the chords' fixed voices (voice.c caps the others) */
+#else
 #define VA_POLY 8                /* engine_t.poly (docs/VA.md: CPU) */
+#endif
+#endif
 #define VA_BLOB 110u             /* packed patch: 2 bytes magic / version, VA_NP values, zero padding */
 #define VA_MAGIC 0x56u           /* 'V' */
 #define VA_VER 3u                /* 3: FTYPE 0..127 (version 2: TYPE 0..3 and MORPH 0..127; the same size) */

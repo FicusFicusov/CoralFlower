@@ -117,7 +117,7 @@ void web_load_model(uint32_t milli)              /* cf_headless CF_LOADMODEL: th
     emu_model_instr = milli ? perf_instr : 0;
 }
 uint8_t web_perf_on;
-static uint64_t perf_n, perf_sum, perf_max, perf_over70, perf_dsum, perf_dmax, perf_ovh;
+static uint64_t perf_n, perf_sum, perf_max, perf_over70, perf_dsum, perf_dmax, perf_ovh, perf_c1sum, perf_c1max;
 void web_perf_reset(void)
 {
     uint64_t a, b, lo = ~(uint64_t)0;
@@ -130,7 +130,7 @@ void web_perf_reset(void)
         lo = (b - a) / 65u < lo ? (b - a) / 65u : lo;
     }
     perf_ovh = lo;
-    perf_n = perf_sum = perf_max = perf_over70 = perf_dsum = perf_dmax = 0;
+    perf_n = perf_sum = perf_max = perf_over70 = perf_dsum = perf_dmax = perf_c1sum = perf_c1max = 0;
     web_perf_on = 1;
     emu_split_clock = perf_instr;
 }
@@ -141,8 +141,9 @@ void web_perf_print(const char *label)
            (unsigned long long)perf_n, perf_n ? 100.0 * (double)perf_sum / (double)perf_n / full : 0.0,
            100.0 * (double)perf_max / full, (unsigned long long)perf_over70);
     if (perf_dsum != perf_sum)                    /* (core 1 worked: the block as core 0 lives it) */
-        printf("; with core 1 beside: avg %.1f %%, max %.1f %%", perf_n ? 100.0 * (double)perf_dsum / (double)perf_n
-               / full : 0.0, 100.0 * (double)perf_dmax / full);
+        printf("; with core 1 beside: avg %.1f %%, max %.1f %%; core 1's job avg %.1f %%, max %.1f %%", perf_n ? 100.0 *
+               (double)perf_dsum / (double)perf_n / full : 0.0, 100.0 * (double)perf_dmax / full, perf_n ? 100.0 *
+               (double)perf_c1sum / (double)perf_n / full : 0.0, 100.0 * (double)perf_c1max / full);
     printf("\n");
 }
 
@@ -180,6 +181,8 @@ static void run_ms(void)                          /* one millisecond of emu.c's 
             perf_sum += di;
             perf_max = di > perf_max ? di : perf_max;
             perf_dsum += dd;
+            perf_c1sum += j1;
+            perf_c1max = j1 > perf_c1max ? j1 : perf_c1max;
             perf_dmax = dd > perf_dmax ? dd : perf_dmax;
             perf_over70 += di > (uint64_t)(0.7 * 5882.0 * EMU_BLOCK);
         } else {

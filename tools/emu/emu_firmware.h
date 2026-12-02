@@ -102,10 +102,12 @@ static void cf_boot_note(void);    /* as coralflower.c */
 #ifndef CR_C1_OFF_DEFAULT
 #define CR_C1_OFF_DEFAULT 0                           /* as coralflower.c: the second core from power-on */
 #endif
-#define CR_C1_PARTS ((1u << 0) | (1u << 2))           /* as coralflower.c: core 1 renders the chords and the LAYER */
+#define CR_C1_PARTS (1u << 0)                         /* as coralflower.c: core 1 renders the chords alone */
+#define CF_CHORD_POLY 12u                             /* as coralflower.c */
+#define CF_PART_POLY 8u
 #define mix_block fx_mix_block                        /* fx.c's mix; audio.c gets ChoralRoot's below */
 #ifndef FM6_POLY
-#define FM6_POLY 8                                    /* as choralroot.c: FM6 capped at 8 voices (docs/FM6.md) */
+#define FM6_POLY 12                                   /* as coralflower.c: the chords' 12 (voice.c caps the others) */
 #endif
 #define CF_FX_OWN 1                                   /* as coralflower.c: CoralFlower's effects chain (cf_fx.c) */
 #define FM6_PLAIN_NAMES 1                             /* as coralflower.c: "PAD", not "FM PAD" (eng_fm6.c) */
