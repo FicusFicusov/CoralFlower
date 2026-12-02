@@ -120,6 +120,10 @@ jobs:
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src tests/cf_settings_async_test.c \
              -o build/host/cf_settings_async_test -lm
           for chip in 0 1 restart restart-rom; do build/host/cf_settings_async_test "$chip"; done
+          cc -std=gnu11 -O1 -w -DEMU_WEB -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_reset_report_test.c -o build/host/cf_reset_report_test -lm
+          build/host/cf_reset_report_test build/host/reset-report.syx
+          python3 tests/cf_reset_report_test.py build/host/reset-report.syx
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -fno-omit-frame-pointer -DEMU_WEB \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src tests/cf_flash_audio_test.c \
              -o build/host/cf_flash_audio_test -lm

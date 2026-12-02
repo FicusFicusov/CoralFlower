@@ -13,6 +13,7 @@
  *   80 USB AUDIO -> schema 1, count, count x u32 (read-only; tools/cf_usb_audio_stats.py)
  *   81 FLASH AUDIO -> schema 1, count, count x u32 (read-only)
  *   82 EVENT TRACE [lane, offset u32] -> schema 1, lane, metadata count, metadata u32[], event count, events
+ *   86 RESET REPORT -> schema 1, count, count x u32 (read-only; tools/cf_reset_report.py)
  *
  * Objects. Those CoralFlower shares with ChoralRoot keep ChoralRoot's ids and formats (the sounds: a ChoralRoot backup's
  * sounds restore here, and back): 6, 7 the user sound banks (upreset.c, 2 x 16 records), 8 the FM6 patch bank
@@ -38,7 +39,7 @@
 #define CRB_HDR1 0x46u
 #define CRB_HDR2 0x4Cu
 enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84,
-       CRB_AUDIO_STATS = 85 };
+       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86 };
 #define CRB_VA 9u
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
@@ -546,6 +547,30 @@ static void crb_usb_audio(void)
 }
 #endif
 
+/* The previous run's end, one boot deep (cf_reset_report.h, GPT's 0.7.2-rc25). One snapshot per boot: the guard's
+ * pending/failed counters are cleared after 30 s, its mode/counted and dbg.prev_stage still describe the reset */
+static void crb_reset_report(void)
+{
+    uint32_t stage = felucca_dbg.prev_stage;
+    uint32_t stage_valid = cf_reset.previous_path != CF_PATH_UNKNOWN &&
+        ((stage >= BS_LOOP_INPUT && stage <= BS_LOOP_DRAW) || (stage >= BS_LOOP_IDLE && stage < BS_N));
+#ifdef CF_EMU
+    uint32_t hardware = 0, fault_record = 0, vec = 0, pc = 0;
+#else
+    uint32_t hardware = 1;
+    uint32_t fault_record = cf_reset.previous_path == CF_PATH_FAULT && fm1_crash.magic == FM1_CRASH_MAGIC;
+    uint32_t vec = fault_record ? fm1_crash.vec : 0u, pc = fault_record ? fm1_crash.pc : 0u;
+#endif
+    uint32_t fields[] = {hardware, cf_reset.p3_rst, cf_reset.rst_src, cf_reset.p3_ok,
+                         cf_reset.previous_path, stage, stage_valid, bootguard.mode, bootguard.counted,
+                         fault_record, vec, pc, bootguard.cls, fm1_ms};
+    uint32_t i;
+    crb_b(1);
+    crb_b(NELEM(fields));
+    for (i = 0; i < NELEM(fields); i++)
+        crb_u32(fields[i]);
+}
+
 /* ------------------------------------------------------------------ the dispatcher --- */
 #if CF_EVENT_DIAG
 /* Read only: no arming/clearing, flash traffic or control injection. All main
@@ -745,6 +770,10 @@ static int crb_handle(const uint8_t *f, uint32_t n)
     case CRB_AUDIO_STATS:
         if (na) return 0;
         crb_audio_stats();
+        break;
+    case CRB_RESET_REPORT:
+        if (na) return 0;
+        crb_reset_report();
         break;
 #if CF_EVENT_DIAG
     case CRB_RENDER_STATS:

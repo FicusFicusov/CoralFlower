@@ -160,6 +160,10 @@ static void fm1_fault(const fm1_crash_t *c)
 {
     char b[12];
     uint32_t t0;
+#ifdef CF_UNIT
+    if (cf_reset_marker != 0)
+        cf_reset_marker = CF_PATH_TAG + CF_PATH_FAULT;  /* (cf_reset_report.h: the next boot reads it) */
+#endif
     fm1_audio_stop();
     lcd_fill(0, 0, 240, 240, UI_CRASH_BG);            /* fixed, outside the palettes */
     draw_text_line(0, 8, 240, &AF_M, "FELUCCA CRASH", UI_CRASH_INK, UI_CRASH_BG, 1);
@@ -418,8 +422,12 @@ static void fm1_main(void)
 void fm1_cstart(void)
 {
     uint32_t *s, *d, p3, src, wdt, mode;
+#ifdef CF_UNIT
+    uint32_t previous_marker = cf_reset_take_marker();  /* (.noinit: before anything can write it) */
+#endif
+    int p3_ok;
     fm1_time_init();
-    fm1_reset_reason();
+    p3_ok = fm1_reset_reason();
     p3 = fm1_boot.p3_rst;
     src = fm1_boot.rst_src;
     wdt = fm1_boot.wdt_con;                     /* (as the boot stub armed it, no longer the SPL's: console `boot`) */
@@ -445,6 +453,12 @@ void fm1_cstart(void)
     fm1_boot.wdt_con = (uint8_t)wdt;
     cr_safe = mode == BOOT_SAFE;                /* (.bss: set after the clear above) */
     dbg_boot();
+#ifdef CF_UNIT
+    cf_reset_capture(p3, src, p3_ok, previous_marker);
+    cf_reset_marker = CF_PATH_TAG + CF_PATH_RUNNING;
+#else
+    (void)p3_ok;
+#endif
     fm1_main();
     for (;;)
         ;

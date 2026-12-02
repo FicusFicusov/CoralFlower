@@ -64,6 +64,7 @@ int emu_fw_boot_options(int fail, const char *reason, int stage)
 }
 static void emu_boot_guard(void)                  /* main.c fm1_cstart + dbg_boot */
 {
+    uint32_t marker = cf_reset_take_marker();
     uint32_t mode = bootguard_step(&bootguard, emu_reset_reason);
     if (mode == BOOT_UBOOT) {
         printf("boot: UBOOT (ROM boot): reset %s, the guard cleared\n", bootguard_class_name(bootguard.cls));
@@ -79,6 +80,8 @@ static void emu_boot_guard(void)                  /* main.c fm1_cstart + dbg_boo
     felucca_dbg.prev_stage = felucca_dbg.stage;
     felucca_dbg.prev_rst = emu_reset_reason;
     CR_STAGE(BS_GUARD);
+    cf_reset_capture(emu_reset_reason & 0xffu, (emu_reset_reason & BG_RST_CORE) ? 0x20u : 0u, 1, marker);
+    cf_reset_marker = CF_PATH_TAG + CF_PATH_RUNNING;
     printf("boot: %s reset %s failed %u pending %u counted %u prev_stage %u (%s)\n", bootguard_mode_name(mode),
            bootguard_class_name(bootguard.cls), (unsigned)bootguard.failed, (unsigned)bootguard.pending,
            (unsigned)bootguard.counted, (unsigned)felucca_dbg.prev_stage, bootguard_stage_name(felucca_dbg.prev_stage));
