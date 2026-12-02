@@ -37,7 +37,8 @@
 #define CRB_HDR0 0x7Du
 #define CRB_HDR1 0x46u
 #define CRB_HDR2 0x4Cu
-enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84 };
+enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84,
+       CRB_AUDIO_STATS = 85 };
 #define CRB_VA 9u
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
@@ -452,6 +453,41 @@ static uint32_t crb_put(const uint8_t *a, uint32_t n)
     return 0;
 }
 
+/* 85 AUDIO STATS (read-only, every build): the audio's time and voices, for tools/cf_audio_stats.py, which names the
+ * values in this order. Only the window's longest half restarts with each read */
+static void crb_audio_stats(void)
+{
+    uint32_t v[31], k = 0, i;
+    v[k++] = fm1_ms;
+    v[k++] = felucca_dbg.halves;
+    v[k++] = felucca_dbg.late;
+    v[k++] = felucca_dbg.max_us;
+    v[k++] = audio_win_max;
+    audio_win_max = 0;
+    v[k++] = audio_tight_halves;
+    v[k++] = shed_count;
+    v[k++] = voice_kills;
+    v[k++] = voice_steals;
+    v[k++] = cr_dbg.c1;
+    v[k++] = cr_dbg.c1_jobs;
+    v[k++] = vl_all;
+    v[k++] = vl_wait;
+    for (i = 0; i < 5u; i++)
+        v[k++] = i < NSND ? vl_us[i] : 0u;
+    for (i = 0; i < 5u; i++)
+        v[k++] = i < NSND ? vl_cost[i] : 0u;
+    for (i = 0; i < NPART; i++) {
+        uint32_t j, n = 0;
+        for (j = 0; j < NVOICE; j++)
+            n += trk[i].v[j].active && trk[i].v[j].stage != 4u;
+        v[k++] = trk_nvoice(&trk[i]) | n << 8;          /* the cap, and the voices sounding now */
+    }
+    while (k < NELEM(v))
+        v[k++] = 0;
+    crb_b(1); crb_b(NELEM(v));
+    for (i = 0; i < NELEM(v); i++) crb_u32(v[i]);
+}
+
 #if FELUCCA_UAC
 /* Separate command: existing USB diagnostic schema and backup format stay valid. */
 #ifdef CF_FLASH_COOP
@@ -700,6 +736,10 @@ static int crb_handle(const uint8_t *f, uint32_t n)
         if (!crb.reboot)
             crb.reboot_ms = fm1_ms;
         crb.reboot = 1;
+        break;
+    case CRB_AUDIO_STATS:
+        if (na) return 0;
+        crb_audio_stats();
         break;
 #if CF_EVENT_DIAG
     case CRB_RENDER_STATS:

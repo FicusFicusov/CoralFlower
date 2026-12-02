@@ -10,6 +10,8 @@
 #define OUT_SHIFT 7               /* Q15 -> 24-bit, -6 dBFS ceiling (M0f ran clean at -18 dBFS) */
 
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
+static uint32_t audio_tight_halves, audio_win_max;      /* halves over 70 % (voice_tight); the longest half since the
+                                                         * last 85 AUDIO STATS (cf_backup.c) */
 
 /* diagnostics, kept across resets and UBOOT entry: read with `fm1t memr` */
 #define DBG_MAGIC 0x44424731u                       /* "DBG1" */
@@ -365,6 +367,8 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         felucca_dbg.halves++;
         felucca_dbg.last_us = us;
         voice_tight = (uint8_t)(us * 10u > (HALF_FRAMES * 1000000u / FS) * 7u);   /* (over 70 %: voice.c) */
+        audio_tight_halves += voice_tight;              /* (cf_backup.c 85 AUDIO STATS) */
+        audio_win_max = us > audio_win_max ? us : audio_win_max;
 #if CF_VLOAD
         vl_half(us, FM1_TICKS_PER_US);                  /* (voice.c: the next half's voices count from it) */
 #endif
