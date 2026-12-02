@@ -103,6 +103,9 @@ static void cf_boot_note(void);    /* as coralflower.c */
 #define CR_C1_OFF_DEFAULT 0                           /* as coralflower.c: the second core from power-on */
 #endif
 #define CR_C1_PARTS (1u << 0)                         /* as coralflower.c: core 1 renders the chords alone */
+#ifndef CF_NO_FX_PIPE
+#define CF_FX_PIPE 1                                  /* as coralflower.c (-DCF_NO_FX_PIPE: the chain in its block) */
+#endif
 #ifndef CF_CHORD_POLY
 #define CF_CHORD_POLY 12u                             /* as coralflower.c */
 #endif
@@ -131,14 +134,7 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n);
 #include "../../firmware/src/cf_chord.c"
 #include "../../firmware/src/cf_play.c"
 #include "../../firmware/src/cf_out.c"
-static void mix_block(int32_t *out, uint32_t n)        /* the audio ISR's block: the player first, then the mix */
-{
-    CR_PROF_START();
-    cf_audio_block(n);
-    fx_mix_block(out, n);
-    cf_click_mix(out, n);
-    CR_PROF(CRP_MASTER);
-}
+#include "../../firmware/src/cf_fxq.c"              /* mix_block: as coralflower.c */
 #include "../../firmware/src/audio.c"                 /* fm1_alnk0_irq: the audio ISR, called per block */
 
 /* --------------------------------------------------------------------- UI --- */

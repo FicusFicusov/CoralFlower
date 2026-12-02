@@ -1178,9 +1178,15 @@ static void split_render(uint32_t p, uint32_t n)
     vl_part(&trk[p], VL_NOW() - t0);                    /* (its own part's slots: no other core writes them) */
 #endif
 }
+#ifdef CF_FX_PIPE
+static void fxq_c1(void);                               /* (coralflower.c: the last block's effects chain, if due) */
+#endif
 static void c1_parts_job(uint32_t n)
 {
     uint32_t t0 = cr_dbg.prof_on ? cr_prof_now() : 0u, p;
+#ifdef CF_FX_PIPE
+    fxq_c1();                                           /* (first: the last block's chain, beside core 0's parts) */
+#endif
     for (p = 0; p < MIX_NPART; p++)
         if (CR_C1_PARTS >> p & 1u)
             split_render(p, n);
@@ -1344,6 +1350,11 @@ static void mix_block(int32_t *out, uint32_t n)
         perf_master(out, n);
         return;
     }
+#endif
+#ifdef CF_FX_PIPE
+    (void)out;
+    return;                                             /* (CoralFlower: the chain, the master and the rest of this
+                                                         * block follow with the next block, coralflower.c fxq_*) */
 #endif
 #ifdef FX_MIX_HOOK
     FX_MIX_HOOK(mix_l, mix_r, n);                       /* (tests/cr_align_test.c: a sample put into the mix) */

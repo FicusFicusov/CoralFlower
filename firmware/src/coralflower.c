@@ -85,6 +85,7 @@ static void cf_boot_note(void);            /* (cf_fx.c) */
 #define CR_C1_PARTS (1u << 0)    /* fx.c: core 1 renders the chords alone; core 0 the bass, the LAYER, the drums,
                                   * the tail, the effects and the master */
 #ifndef CF_CHORD_POLY
+#define CF_FX_PIPE 1             /* cf_fxq.c: the effects chain beside the next block's parts, on core 1 */
 #define CF_CHORD_POLY 12u        /* voice.c: the chords' voices while core 1 renders them, fixed (not by the load):
                                   * a new chord's notes and the last chord's tails both sound (the owner: "12 на
                                   * аккордовый слой"); the other parts keep CF_PART_POLY */
@@ -169,15 +170,7 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n);
 #include "cf_chord.c"
 #include "cf_play.c"
 #include "cf_out.c"
-static void mix_block(int32_t *out, uint32_t n)
-{
-    CR_PROF_START();
-    cf_audio_block(n);
-    CR_PROF(CRP_EVQ);                                   /* (cr_cpu1.h: CoralFlower's events, apart from the parts') */
-    fx_mix_block(out, n);
-    cf_click_mix(out, n);
-    CR_PROF(CRP_MASTER);
-}
+#include "cf_fxq.c"                       /* mix_block: the player, the mix, the effects one block behind */
 #include "audio.c"
 
 /* -------------------------------------------------------------- UI --- */

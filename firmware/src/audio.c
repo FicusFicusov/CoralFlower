@@ -95,10 +95,9 @@ static inline void ua_isr_service(void)                 /* the recording's endpo
 #include "cf_usb_audio.c"
 #endif
 
-static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 -> 24 bit */
+static void audio_tail(int32_t *out, uint32_t n)        /* a mixed block: the DAC's copy, USB, Q15 -> 24 bit */
 {
     uint32_t i;
-    mix_block(out, n);
     if (fx_usb_fixed)                                   /* Options > USB Level = Fixed: USB took the full level, the */
         usb_fixed_dac(out, n);                          /* DAC (speaker, headphones) gets MASTER's (fx.c) */
 #if FELUCCA_UAC
@@ -133,6 +132,13 @@ static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 
     if (fx_out_blk)                                     /* Output Clean (fx.c): the 7 bits under the Q15 sample */
         for (i = 0; i < 2u * n; i++)
             out[i] += out_frac[i & (2u * CTL - 1u)];
+}
+static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then the tail */
+{
+    mix_block(out, n);
+#ifndef CF_FX_PIPE
+    audio_tail(out, n);                                 /* (CoralFlower: with the next block, fxq_done) */
+#endif
 }
 
 /* Overload: two halves in a row above 85 % (the render plus TIMER5 nested in it), fade one voice over the
@@ -314,6 +320,10 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
             kb_out_tick = t0 + (HALF_FRAMES + b) * DAC_TICKS;   /* when this block plays (seq.c kb_lat) */
 #endif
             audio_block(o + 2u * b, CTL);
+#ifdef CF_FX_PIPE
+            if (b + CTL >= HALF_FRAMES)
+                fxq_done();                             /* (the half's last block: its chain here, on core 0) */
+#endif
 #if CF_EVENT_DIAG
             if (CFD_ACTIVE) {
                 /* Completion of each actual block, not all/4. The boundary lag

@@ -98,6 +98,8 @@ static uint32_t vl_aside_ticks;                         /* this half's time of a
                                                          * (CoralFlower's power-on sound, cf_fx.c cf_boot_yield) */
 static uint16_t vl_aside;                               /* .. the last half's, us: not counted against the parts */
 static uint32_t vl_wait_ticks;                          /* this half's time core 0 waited for core 1 (fx.c) */
+static uint32_t vl_fx_ticks;                            /* this half's effects chain time (cf_fxq.c), core 1's mostly */
+static uint16_t vl_fx;                                  /* .. the last half's, us */
 static uint16_t vl_wait;                                /* .. the last half's, us: core 0 idle, no part's load */
 
 static uint32_t vl_mark_of(const track_t *t)
@@ -129,6 +131,9 @@ static uint32_t vl_room(const track_t *t)
                                                          * and after the job), and core 1's other parts */
         for (q = 0; q < NPART; q++)
             o += (CR_C1_PARTS >> q & 1u) ? (q != p ? vl_us[q] : 0) : -(int32_t)vl_us[q];
+#ifdef CF_FX_PIPE
+        o += vl_fx;                                     /* (the effects chain, cf_fxq.c: core 1 runs it first) */
+#endif
     } else
 #endif
         o -= vl_us[p];
@@ -426,6 +431,8 @@ static void vl_half(uint32_t us, uint32_t ticks_per_us)
     vl_aside_ticks = 0;
     vl_wait = (uint16_t)(vl_wait_ticks / ticks_per_us > 0xFFFFu ? 0xFFFFu : vl_wait_ticks / ticks_per_us);
     vl_wait_ticks = 0;
+    vl_fx = (uint16_t)(vl_fx_ticks / ticks_per_us > 0xFFFFu ? 0xFFFFu : vl_fx_ticks / ticks_per_us);
+    vl_fx_ticks = 0;
     for (p = 0; p < NPART; p++) {
         track_t *t = &trk[p];
         voice_t *old = 0;
