@@ -82,13 +82,8 @@ static void cf_boot_note(void);            /* (cf_fx.c) */
 #ifndef CR_C1_OFF_DEFAULT
 #define CR_C1_OFF_DEFAULT 0      /* cr_cpu1.h: the second core works from power-on (no Options page here) */
 #endif
-#define CR_C1_PARTS ((1u << 0) | (1u << 3))   /* fx.c: core 1 renders the chords and the drums (0.7.2-rc45: the step's
-                                  * burst and MASTER are core 0's, so the drums even the cores out); core 0 the bass,
-                                  * the LAYER, the tail and the master */
-/* voice.c: on core 1 each part keeps its own budget (a chord never takes a drum's voice, nor a drum a chord's tail);
- * core 0's parts share theirs. The time stays guarded by the measured caps (vl_room, vl_cap) and the shedding */
-#define VB_SAME(a, b) (!cr_dualcore_active() || ((CR_C1_PARTS >> (a) & 1u) == (CR_C1_PARTS >> (b) & 1u) && \
-                       (!(CR_C1_PARTS >> (a) & 1u) || (a) == (b))))
+#define CR_C1_PARTS (1u << 0)    /* fx.c: core 1 renders the chords alone; core 0 the bass, the LAYER, the drums,
+                                  * the tail, the effects and the master */
 #ifndef CF_CHORD_POLY
 #define CF_FX_PIPE 1             /* cf_fxq.c: the effects chain beside the next block's parts, on core 1 */
 #define CF_CHORD_POLY 12u        /* voice.c: the chords' voices while core 1 renders them, fixed (not by the load):

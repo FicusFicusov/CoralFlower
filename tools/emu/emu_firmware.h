@@ -106,9 +106,7 @@ static void cf_boot_note(void);    /* as coralflower.c */
 #ifndef CR_C1_OFF_DEFAULT
 #define CR_C1_OFF_DEFAULT 0                           /* as coralflower.c: the second core from power-on */
 #endif
-#define CR_C1_PARTS ((1u << 0) | (1u << 3))           /* as coralflower.c: core 1 renders the chords and the drums */
-#define VB_SAME(a, b) (!cr_dualcore_active() || ((CR_C1_PARTS >> (a) & 1u) == (CR_C1_PARTS >> (b) & 1u) && \
-                       (!(CR_C1_PARTS >> (a) & 1u) || (a) == (b))))   /* as coralflower.c */
+#define CR_C1_PARTS (1u << 0)                         /* as coralflower.c: core 1 renders the chords alone */
 #ifndef CF_NO_FX_PIPE
 #define CF_FX_PIPE 1                                  /* as coralflower.c (-DCF_NO_FX_PIPE: the chain in its block) */
 #endif
