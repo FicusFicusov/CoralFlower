@@ -467,7 +467,7 @@ static inline int32_t fm6_opl(int32_t ph, int32_t env)
             }                                                                                      \
     } while (0)
 #define FM6_SIN_G(x) ((int32_t)(((int64_t)fm6_sin(x) * g) >> 24))
-static void fm6_op(fm6_voice_t *s, uint32_t k, int32_t *out, const int32_t *in, int add, uint32_t eng, uint32_t n)
+static inline __attribute__((always_inline)) void fm6_op(fm6_voice_t *s, uint32_t k, int32_t *out, const int32_t *in, int add, uint32_t eng, uint32_t n)
 {
     uint32_t ph = s->ph[k], i, fq = (uint32_t)s->fq[k];
     int32_t g = s->g[k], dg = s->dg[k];
@@ -513,7 +513,7 @@ static void fm6_op(fm6_voice_t *s, uint32_t k, int32_t *out, const int32_t *in, 
                 ph += fq;                                                                          \
             }                                                                                      \
     } while (0)
-static void fm6_op_fb(fm6_voice_t *s, uint32_t k, int32_t *out, int add, uint32_t eng, uint32_t n)
+static inline __attribute__((always_inline)) void fm6_op_fb(fm6_voice_t *s, uint32_t k, int32_t *out, int add, uint32_t eng, uint32_t n)
 {
     uint32_t ph = s->ph[k], i, fq = (uint32_t)s->fq[k], sh = s->fbs + 1u;
     int32_t g = s->g[k], dg = s->dg[k], y0 = s->fb[0], y = s->fb[1], m;
@@ -530,7 +530,7 @@ static void fm6_op_fb(fm6_voice_t *s, uint32_t k, int32_t *out, int add, uint32_
 }
 
 /* MARK I, algorithms 4 and 6 with feedback: OP6 -> OP5 (-> OP4) and back to OP6, into the voice */
-static void fm6_op_loop(fm6_voice_t *s, int32_t *out, uint32_t n)
+static inline __attribute__((always_inline)) void fm6_op_loop(fm6_voice_t *s, int32_t *out, uint32_t n)
 {
     uint32_t i, j, nl = s->loop, sh = s->fbs + 1u;
     int32_t y0 = s->fb[0], y = s->fb[1], m;
@@ -705,13 +705,11 @@ static CF_DSP_HOT void fm6_mki_stacks(fm6_voice_t *s, uint32_t n, fm6_scr_t *S)
     }
 }
 
-static void fm6_run(fm6_voice_t *s, uint32_t n, fm6_scr_t *S)   /* the planned operators over n samples into S->sum */
+/* the planned operators over n samples into S->sum: a leaf in RAM (cf_fast_dsp.h: out of the flash cache both cores
+ * share; its operators inlined, it calls nothing) */
+static CF_DSP_HOT void fm6_run_ops(fm6_voice_t *s, uint32_t n, fm6_scr_t *S)
 {
     uint32_t k, eng = s->eng;
-    if (s->plan[0] & FM6_P_STACKS) {
-        CF_DSP_CALL(fm6_mki_stacks)(s, n, S);
-        return;
-    }
     for (k = 0; k < n; k++)
         S->sum[k] = 0;
     for (k = 0; k < 6u; k++) {
@@ -726,4 +724,11 @@ static void fm6_run(fm6_voice_t *s, uint32_t n, fm6_scr_t *S)   /* the planned o
         else
             fm6_op(s, k, out, in ? S->bus[in - 1u] : 0, pl & FM6_P_ADD, eng, n);
     }
+}
+static void fm6_run(fm6_voice_t *s, uint32_t n, fm6_scr_t *S)
+{
+    if (s->plan[0] & FM6_P_STACKS)
+        CF_DSP_CALL(fm6_mki_stacks)(s, n, S);
+    else
+        CF_DSP_CALL(fm6_run_ops)(s, n, S);
 }
