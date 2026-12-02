@@ -528,13 +528,34 @@ static void sq_pat_row(int y0)                   /* the patterns' letters and SO
     }
 }
 
+#define SQT_Y (VIEW_Y - 4)
+#define SQT_H 18
+#define SQT_PITCH 19
 #define SQT_W 104                                /* a track's strip; the picked track's row ends in its EDIT chip */
+/* The play pointers by the player's own clock (GPT's 0.7.2-rc25): the frame's snapshot (cf_sn) is a draw behind */
+static int sq_cursor_x(const sq_pat_t *p, unsigned track, unsigned bar, unsigned tick, unsigned ticks)
+{
+    int width = SQT_W / (int)sq_len(p);
+    return 92 + ((int)sq_trk_bar(p, track, bar) - (int)sq_ts(p, track)) * width +
+           (int)(tick * (uint32_t)(width - 2) / ticks);
+}
+static int sq_cursor_clock(uint32_t *bar, uint32_t *tick, uint32_t *ticks)   /* the player's now, if it plays here */
+{
+    int here;
+    fm1_irq_off();
+    here = sqp.on && sqp.pat == squ.pat;
+    *bar = sqp.nbar;
+    *tick = sqp.t;
+    *ticks = sqp_bar_ticks();
+    fm1_irq_on();
+    return here && *ticks && *tick < *ticks;
+}
 static void draw_sq_tracks(void)
 {
     const sq_pat_t *p = sq_cur();
     sqv_update(p);
     char t[12];
-    uint32_t r;
+    uint32_t r, play_bar = cf_sn.sq_n, play_tick = cf_sn.sq_t, play_ticks = cf_sn.sq_bt;
     if (squ.ocpy) {                              /* (OCT+ held, SELECT turned: the copy's way) */
         str_cpy(t, "Copy A to A", sizeof t);
         t[5] = (char)('A' + squ.ofrom % SQ_NPAT);
@@ -546,9 +567,17 @@ static void draw_sq_tracks(void)
     }
     draw_head(t);
     sq_pat_row(HEAD_LINE);
+    {
+        uint32_t bar, tick, ticks;                /* the player's own clock: the snapshot (cf_sn) lags a frame */
+        if (sq_playing_here() && sq_cursor_clock(&bar, &tick, &ticks)) {
+            play_bar = bar;
+            play_tick = tick;
+            play_ticks = ticks;
+        }
+    }
     for (r = 0; r < SQ_NTRK; r++) {             /* four rows, 18 px, 1 apart (0.7: room for the caption under
                                                   * them); a muted track's dark */
-        int y = VIEW_Y - 4 + (int)r * 19, sel = r == squ.trk, mute = (p->mute >> r) & 1u, ym = y + 9;
+        int y = SQT_Y + (int)r * SQT_PITCH, sel = r == squ.trk, mute = (p->mute >> r) & 1u, ym = y + 9;
         int has = !sq_empty(p) && (r == SQ_DRUMS ? sq_drums(p) : r == SQ_BASS ? sq_own(p, SQ_BASS) :
                                    sq_count(p, r) > 0);   /* (Bass: by its window, as the playback follows the chords
                                                   * when it has nothing there: 0.7) */
@@ -575,11 +604,8 @@ static void draw_sq_tracks(void)
             continue;
         }
         sq_track_strip(p, r, 92, ym, SQT_W);
-        if (sq_playing_here()) {                 /* (where the time is: in the track's own bars) */
-            int bw = SQT_W / (int)sq_len(p), tb = (int)sq_trk_bar(p, (uint32_t)r, cf_sn.sq_n);
-            fb_rect(92 + (tb - (int)sq_ts(p, (uint32_t)r)) * bw + (int)(cf_sn.sq_t * (uint32_t)(bw - 2) / cf_sn.sq_bt), ym - 5, 1, 11,
-                    FL_C(FL_R_SAND, 0));
-        }
+        if (sq_playing_here())                   /* (where the time is: in the track's own bars) */
+            fb_rect(sq_cursor_x(p, r, play_bar, play_tick, play_ticks), ym - 5, 1, 11, FL_C(FL_R_SAND, 0));
     }
     /* what the lower knob does here: the top bar has room for one hint (0.7, the owner's pick: a caption at the
      * bottom, where the song's sits) */
