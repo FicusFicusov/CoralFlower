@@ -457,7 +457,7 @@ static uint32_t crb_put(const uint8_t *a, uint32_t n)
  * values in this order. Only the window's longest half restarts with each read */
 static void crb_audio_stats(void)
 {
-    uint32_t v[31], k = 0, i;
+    uint32_t v[40], k = 0, i;
     v[k++] = fm1_ms;
     v[k++] = felucca_dbg.halves;
     v[k++] = felucca_dbg.late;
@@ -482,6 +482,10 @@ static void crb_audio_stats(void)
             n += trk[i].v[j].active && trk[i].v[j].stage != 4u;
         v[k++] = trk_nvoice(&trk[i]) | n << 8;          /* the cap, and the voices sounding now */
     }
+    for (i = 0; i < CRP_N; i++)                         /* each stage's longest half since the last read, us (cr_cpu1.h:
+                                                         * tick, core 0's parts, core 1's job, fx, master, wait) */
+        v[k++] = cr_dbg.win_max[i] / CR_PROF_PER_US;
+    cr_dbg.win_reset = 1;
     while (k < NELEM(v))
         v[k++] = 0;
     crb_b(1); crb_b(NELEM(v));

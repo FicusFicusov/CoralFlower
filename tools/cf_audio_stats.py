@@ -6,17 +6,20 @@ One line a second: the longest half of the second (us of 2902) and its share, ha
 a new note takes a release tail first), guard sheds, voices killed and stolen, core 1, each part's time of the
 last half, its cap and the voices sounding (chords, bass, LAYER, drums). Stop with Ctrl-C.
 
-  cf_audio_stats.py [--port NAME] [--seconds N] [--interval S]
+  cf_audio_stats.py [--port NAME] [--seconds N] [--interval S] [--play BPM]
+
+--play BPM: MIDI Start and Clock at BPM from the first line on, Stop at the end (GLO > MIDI > CLOCK In on the unit).
 """
 import argparse
 import sys
+import threading
 import time
 from fm1_install import BackupError, InstallError, MidiBackend, Updater, bk_r32, open_backup
 
 HALF_US = 2902
 NAMES = ("ms", "halves", "late", "max_us", "win_max_us", "tight", "sheds", "kills", "steals", "c1", "c1_jobs",
          "vl_all", "vl_wait", "us0", "us1", "us2", "us3", "us4", "cost0", "cost1", "cost2", "cost3", "cost4",
-         "cap0", "cap1", "cap2", "cap3")
+         "cap0", "cap1", "cap2", "cap3", "st_tick", "st_core0", "st_core1", "st_fx", "st_master", "st_wait")
 C1 = {0: "off", 1: "on", 2: "failed", 3: "gave up"}
 
 
@@ -32,13 +35,32 @@ def main():
     ap.add_argument("--port", help="MIDI port name filter")
     ap.add_argument("--seconds", type=int, default=60)
     ap.add_argument("--interval", type=float, default=1.0)
+    ap.add_argument("--play", type=float, help="send MIDI Start and Clock at this BPM, Stop at the end")
     a = ap.parse_args()
     link = None
+    clock, stop = None, threading.Event()
     try:
         link, info = open_backup(Updater(MidiBackend(), a.port))
         print(f"# {info[0]}")
-        print("#  t   longest  late tight sheds kills steal  core1      us: chd  bas  lay  drm | caps (sounding)")
+        print("#  t   longest  late tight sheds kills steal  core1      us: chd  bas  lay  drm | caps (sounding) |"
+              " stage max us: tick core0 core1 fx master wait")
         prev = read(link)
+        if a.play:
+            import rtmidi
+            out = rtmidi.MidiOut()
+            port = next(i for i, n in enumerate(out.get_ports()) if (a.port or "FM-1") in n)
+            out.open_port(port)
+
+            def tick():                                  # 24 a quarter; the next tick by the clock, not by the sleep
+                step, t = 60.0 / a.play / 24.0, time.monotonic()
+                out.send_message([0xFA])
+                while not stop.is_set():
+                    out.send_message([0xF8])
+                    t += step
+                    time.sleep(max(0.0, t - time.monotonic()))
+                out.send_message([0xFC])
+            clock = threading.Thread(target=tick, daemon=True)
+            clock.start()
         t0 = time.monotonic()
         while time.monotonic() - t0 < a.seconds:
             time.sleep(a.interval)
@@ -47,7 +69,9 @@ def main():
             caps = " ".join(f"{v[f'cap{i}'] & 255}({v[f'cap{i}'] >> 8})" for i in range(4))
             print(f"{time.monotonic() - t0:5.0f} {v['win_max_us']:5d} {100 * v['win_max_us'] // HALF_US:3d}% "
                   f"{d['late']:4d} {d['tight']:5d} {d['sheds']:5d} {d['kills']:5d} {d['steals']:5d}  "
-                  f"{C1.get(v['c1'], v['c1']):7s} {v['us0']:5d}{v['us1']:5d}{v['us2']:5d}{v['us3']:5d} | {caps}",
+                  f"{C1.get(v['c1'], v['c1']):7s} {v['us0']:5d}{v['us1']:5d}{v['us2']:5d}{v['us3']:5d} | {caps} |"
+                  f" {v['st_tick']:4d} {v['st_core0']:5d} {v['st_core1']:5d} {v['st_fx']:4d} {v['st_master']:5d}"
+                  f" {v['st_wait']:4d}",
                   flush=True)
             prev = v
         return 0
@@ -57,6 +81,9 @@ def main():
         print(str(e), file=sys.stderr)
         return 1
     finally:
+        stop.set()
+        if clock:
+            clock.join(1)
         if link:
             link.link.close()
 
