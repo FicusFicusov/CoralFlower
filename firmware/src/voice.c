@@ -99,6 +99,9 @@ static uint32_t vl_aside_ticks;                         /* this half's time of a
 static uint16_t vl_aside;                               /* .. the last half's, us: not counted against the parts */
 static uint32_t vl_wait_ticks;                          /* this half's time core 0 waited for core 1 (fx.c) */
 static uint32_t vl_fx_ticks;                            /* this half's effects chain time (cf_fxq.c), core 1's mostly */
+static uint32_t vl_non_ticks[NPART];                    /* this half's note-on time per part (trk_note_on) */
+static uint16_t vl_non_max[NPART];                      /* .. the longest half's, us, since the last read (85 AUDIO
+                                                         * STATS: where a step's burst goes) */
 static uint16_t vl_fx;                                  /* .. the last half's, us */
 static uint16_t vl_wait;                                /* .. the last half's, us: core 0 idle, no part's load */
 
@@ -434,6 +437,12 @@ static void vl_half(uint32_t us, uint32_t ticks_per_us)
     vl_fx = (uint16_t)(vl_fx_ticks / ticks_per_us > 0xFFFFu ? 0xFFFFu : vl_fx_ticks / ticks_per_us);
     vl_fx_ticks = 0;
     for (p = 0; p < NPART; p++) {
+        uint32_t non = vl_non_ticks[p] / ticks_per_us;
+        if (non > vl_non_max[p])
+            vl_non_max[p] = (uint16_t)(non > 0xFFFFu ? 0xFFFFu : non);
+        vl_non_ticks[p] = 0;
+    }
+    for (p = 0; p < NPART; p++) {
         track_t *t = &trk[p];
         voice_t *old = 0;
         if (t->engine != ENGI_VA)
@@ -750,7 +759,7 @@ static void mono_remove(track_t *t, uint32_t note)
     t->nmono = (uint8_t)k;
 }
 
-static void trk_note_on(track_t *t, uint32_t note, uint32_t vel)
+static void trk_note_on_now(track_t *t, uint32_t note, uint32_t vel)
 {
     uint32_t any = 0, i, mode = trk_vmode(t);
     if (t->p[P_MUTE])
@@ -798,6 +807,17 @@ static void trk_note_on(track_t *t, uint32_t note, uint32_t vel)
         else                                            /* LEGATO / UNISON: glide only between held notes */
             mono_play(t, want, vel, !sounding, sounding && (TRK_GLIDE(t) != 0 || t->slide_glide));
     }
+}
+static void trk_note_on(track_t *t, uint32_t note, uint32_t vel)   /* (timed per part: vl_non_ticks) */
+{
+#if CF_VLOAD
+    uint32_t t0 = VL_NOW(), p = (uint32_t)(t - trk);
+    trk_note_on_now(t, note, vel);
+    if (p < NPART)
+        vl_non_ticks[p] += VL_NOW() - t0;
+#else
+    trk_note_on_now(t, note, vel);
+#endif
 }
 
 static void trk_note_off(track_t *t, uint32_t note)

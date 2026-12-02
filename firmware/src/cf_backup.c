@@ -488,6 +488,10 @@ static void crb_audio_stats(void)
         v[k++] = cr_dbg.win_max[i] / CR_PROF_PER_US;
     cr_dbg.win_reset = 1;
     v[k++] = audio_tight_c1;                            /* (core 1's halves over 70 %: voice_tight_c1) */
+    for (i = 0; i < NPART && k < NELEM(v); i++) {       /* each part's longest half of note-ons since the last read, us */
+        v[k++] = vl_non_max[i];
+        vl_non_max[i] = 0;
+    }
     while (k < NELEM(v))
         v[k++] = 0;
     crb_b(1); crb_b(NELEM(v));
