@@ -173,6 +173,7 @@ static void mix_block(int32_t *out, uint32_t n)
 {
     CR_PROF_START();
     cf_audio_block(n);
+    CR_PROF(CRP_EVQ);                                   /* (cr_cpu1.h: CoralFlower's events, apart from the parts') */
     fx_mix_block(out, n);
     cf_click_mix(out, n);
     CR_PROF(CRP_MASTER);

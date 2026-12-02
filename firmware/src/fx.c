@@ -1347,6 +1347,7 @@ static void mix_block(int32_t *out, uint32_t n)
 #endif
 #ifdef FX_MIX_HOOK
     FX_MIX_HOOK(mix_l, mix_r, n);                       /* (tests/cr_align_test.c: a sample put into the mix) */
+    CR_PROF(CRP_FXC);                                   /* (CoralFlower: its effects chain, cf_fx.c) */
 #endif
     out_master(out, mix_l, mix_r, CR_FX ? (const int32_t *)0 : wet, n);
 #if FX_UA_STAGE

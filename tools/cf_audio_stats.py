@@ -19,7 +19,7 @@ from fm1_install import BackupError, InstallError, MidiBackend, Updater, bk_r32,
 HALF_US = 2902
 NAMES = ("ms", "halves", "late", "max_us", "win_max_us", "tight", "sheds", "kills", "steals", "c1", "c1_jobs",
          "vl_all", "vl_wait", "us0", "us1", "us2", "us3", "us4", "cost0", "cost1", "cost2", "cost3", "cost4",
-         "cap0", "cap1", "cap2", "cap3", "st_tick", "st_core0", "st_core1", "st_fx", "st_master", "st_wait")
+         "cap0", "cap1", "cap2", "cap3", "st_tick", "st_core0", "st_core1", "st_fx", "st_master", "st_wait", "st_evq", "st_fxc")
 C1 = {0: "off", 1: "on", 2: "failed", 3: "gave up"}
 
 
@@ -43,7 +43,7 @@ def main():
         link, info = open_backup(Updater(MidiBackend(), a.port))
         print(f"# {info[0]}")
         print("#  t   longest  late tight sheds kills steal  core1      us: chd  bas  lay  drm | caps (sounding) |"
-              " stage max us: tick core0 core1 fx master wait")
+              " stage max us: cfev ev core0 core1 fxchain fx+master wait")
         prev = read(link)
         if a.play:
             import rtmidi
@@ -70,8 +70,8 @@ def main():
             print(f"{time.monotonic() - t0:5.0f} {v['win_max_us']:5d} {100 * v['win_max_us'] // HALF_US:3d}% "
                   f"{d['late']:4d} {d['tight']:5d} {d['sheds']:5d} {d['kills']:5d} {d['steals']:5d}  "
                   f"{C1.get(v['c1'], v['c1']):7s} {v['us0']:5d}{v['us1']:5d}{v['us2']:5d}{v['us3']:5d} | {caps} |"
-                  f" {v['st_tick']:4d} {v['st_core0']:5d} {v['st_core1']:5d} {v['st_fx']:4d} {v['st_master']:5d}"
-                  f" {v['st_wait']:4d}",
+                  f" {v.get('st_evq', 0):4d} {v['st_tick']:4d} {v['st_core0']:5d} {v['st_core1']:5d} {v.get('st_fxc', 0):5d}"
+                  f" {v['st_fx'] + v['st_master']:5d} {v['st_wait']:4d}",
                   flush=True)
             prev = v
         return 0

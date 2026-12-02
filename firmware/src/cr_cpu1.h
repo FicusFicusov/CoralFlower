@@ -36,7 +36,8 @@ enum { C1_OFF, C1_OK, C1_FAILED, C1_GAVE_UP };
 /* the audio ISR's stages: the engine tick (cr_out.c: the engine, the looper, the events, the voices' allocation),
  * part 0's render, part 1's (core 1's job time when it renders it), the rest of the mix (the parts' dist, level,
  * sends, parts 2..3, the FX buses), the master (limiter, the click, the USB tap), core 0's wait for core 1 */
-enum { CRP_TICK, CRP_PART0, CRP_PART1, CRP_FX, CRP_MASTER, CRP_WAIT, CRP_N };
+enum { CRP_TICK, CRP_PART0, CRP_PART1, CRP_FX, CRP_MASTER, CRP_WAIT, CRP_EVQ, CRP_FXC, CRP_N };   /* (EVQ, FXC:
+                                     * CoralFlower's own: its events and its effects chain, coralflower.c, fx.c) */
 /* inside the fx stage (cr_fx.c xf_block): the sends' down-sampler, the delay's loop, the reverb's, the wet's
  * up-sampler */
 enum { CRX_DOWN, CRX_DELAY, CRX_REVERB, CRX_UP, CRX_N };
@@ -89,7 +90,7 @@ static uint8_t cr_c1_off = CR_C1_OFF_DEFAULT;
 #ifndef CR_C1_PARTS
 #define CR_C1_PARTS (1u << 1)        /* the parts core 1 renders (fx.c mix_parts_split): ChoralRoot's bass */
 #endif
-static const char *const CRP_NAME[CRP_N] = {"tick", "part0", "part1", "fx", "master", "wait"};
+static const char *const CRP_NAME[CRP_N] = {"tick", "part0", "part1", "fx", "master", "wait", "evq", "fxc"};
 static const char *const CRX_NAME[CRX_N] = {"down", "delay", "reverb", "up"};
 
 #if CR_CPU1
