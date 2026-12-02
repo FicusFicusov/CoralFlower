@@ -364,7 +364,8 @@ def size_line(hdr):
     if ".pool" in sz:
         s += f", POOL {sz['.pool']} B of {POOL_LEN} ({100 * sz['.pool'] / POOL_LEN:.1f}%)"
     if ".noinit" in sz:
-        s += f", NOINIT {sz['.noinit']} B of {NOINIT_LEN} ({100 * sz['.noinit'] / NOINIT_LEN:.1f}%)"
+        noinit = sz['.noinit'] + sz.get('.ble_bss', 0)
+        s += f", NOINIT region {noinit} B of {NOINIT_LEN} ({100 * noinit / NOINIT_LEN:.1f}%, includes zeroed BLE state)"
     return s
 
 
@@ -414,6 +415,14 @@ def check(img, syms, dis, rt):
         errors.append("RAM region overflow")
     if 0x54000 - pool < 8192:                     # keep >= 8 KiB of the pool spare
         errors.append(f"pool headroom {0x54000 - pool} B < 8192 B")
+    ble_start, ble_end = sym("_ble_bss_start"), sym("_ble_bss_end")
+    if ble_end > ble_start:
+        if not (0x01C7C020 <= ble_start < ble_end <= 0x01C7FD50 and ble_start % 4 == 0):
+            errors.append("BLE state exceeds available SRAM or overlaps protected boot records")
+        notes.append(f"zeroed BLE state {ble_start:#x}..{ble_end:#x}, below protected boot records")
+        burst = sym("fm1_rf_burst_run")
+        if not (sym("_rt_start") <= burst < sym("_c1_start")):
+            errors.append("BLE crystal ramp is not in .ram_text")
     return errors, notes
 
 

@@ -23,6 +23,9 @@
  * IN: a build with both presents the console only when USB Record is Off and
  * in SAFE MODE (usb_cdc_on, decided at usb_start), the recording otherwise.
  * The update loader leaves both off: MIDI only. */
+#ifdef CF_UNIT
+#include "cf_ble.h"          /* transport declarations before MIDI output and the UI */
+#endif
 #include "../hal/fm1_usb.h"   /* registers; relative, so the loader and the host tests find it too */
 #ifndef CR_USB_HOST
 #define CR_USB_HOST 0                                   /* CoralFlower opts in; other units stay Device only */
@@ -118,12 +121,13 @@ static volatile uint8_t sx_watch;
 #define MQ 64u
 static uint32_t midi_in_q[MQ], midi_out_q[MQ];
 static uint32_t midi_in_ms[MQ];
-static uint8_t midi_in_source[MQ];                    /* 1 USB, 2 TRS */
+static uint8_t midi_in_source[MQ];                    /* 1 USB, 2 TRS, 3 Bluetooth */
 static volatile uint32_t fm1_ms;                    /* also declared by core.h; parser-only host tests */
 static volatile uint32_t mi_w, mi_r, mo_w, mo_r;
 static volatile uint8_t midi_in_overflow;               /* audio ISR discards a broken stream and releases notes */
 #ifndef FELUCCA_LOADER
 static volatile uint8_t usb_midi_lost;                  /* audio ISR releases external notes on host session loss */
+static volatile uint8_t ble_midi_lost;                  /* Bluetooth loss releases only that source */
 #endif
 
 #ifdef FELUCCA_LOADER
@@ -160,6 +164,9 @@ static int midi_enqueue(uint32_t pkt, uint32_t source)
 
 static void midi_out_event(uint32_t pkt)            /* from the audio ISR */
 {
+#if CF_BLE
+    cf_ble_emit(pkt);                             /* independent of the USB cable and its port role */
+#endif
     if (usb.config && mo_w - mo_r < MQ) {
         midi_out_q[mo_w % MQ] = pkt;
         RING_PUBLISH();

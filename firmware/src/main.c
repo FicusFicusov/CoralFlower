@@ -12,6 +12,23 @@
  * before counts; 2 in a row -> SAFE MODE (cr_safe: no flash object loaded or saved, factory sounds, no USB audio
  * stream; the installer and OCT- + OCT+ 5 s work), 4 -> UBOOT. Every boot step leaves its number in felucca_dbg.stage
  * (.noinit): after a crash prev_stage says where (console `boot`, the SAFE MODE screen, GEEK OUT). */
+#ifdef CF_UNIT
+/* The BLE wrapper needs the instrument, storage and USB declarations above. */
+static int cf_ble_quiet(void)
+{
+    if (cf_usb_host_busy() || st_async_busy()) return 0;
+    for (uint32_t p = 0; p < NSND; p++)
+        for (uint32_t v = 0; v < NVOICE; v++)
+            if (trk[p].v[v].active) return 0;
+    return 1;
+}
+#include "cf_ble.c"
+#if CF_BLE
+#include "fm1_ble_power.h"
+extern uint32_t _ble_bss_start[], _ble_bss_end[];
+#endif
+#endif
+
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
 extern uint32_t _pool_start[], _pool_end[], _rt_start[], _rt_end[], _rt_load[];
 
@@ -137,6 +154,9 @@ void fm1_timer5_irq(void)
         uart_midi_poll();
 #endif
     owed = 0;
+#if CF_BLE
+    if (cfbl.drain_work) cf_ble_drain();          /* Off: one flag; no radio work in TIMER5 */
+#endif
 #ifdef CFR_TIMER_END
     CFR_TIMER_END(t0);
 #endif
@@ -275,6 +295,11 @@ static void fm1_main(void)
     panel_init();
     CR_STAGE(BS_SOUNDS);
     felucca_init();
+#if CF_BLE
+    cf_ble_boot();
+    if (cf_ble_will_start())
+        cf_ble_supplies(fm1_ble_power_start()); /* before core 1; no BLE supply change with Off */
+#endif
 #if CR_CPU1
     CR_STAGE(BS_CPU1);                                  /* (a hang here: prev_stage "core 1", the boot guard counts it) */
     cr_dbg.prof_on = 1;                                 /* the ISR's stage profile (cr_cpu1.h) */
@@ -296,6 +321,9 @@ static void fm1_main(void)
 #endif
     CR_STAGE(BS_IRQ);
     timer5_start();
+#if CF_BLE
+    cf_ble_start_boot();                     /* existing core-1 RAM idle; IRQs still off */
+#endif
     fm1_guard_lock_top();
     fm1_irq_enable_all();
 #ifdef CF_FLASH_COOP
@@ -317,6 +345,9 @@ static void fm1_main(void)
         uint32_t m = fm1_ms;
         CFU_MARK(CFU_HOUSEKEEPING);
         fm1_wdt_feed();
+#if CF_BLE
+        if (cfbl.poll_work) cf_ble_poll();       /* Off and saved: one flag test */
+#endif
 #if CR_USB_HOST
         if (uh.role) {                                 /* !uh.on && !uh.want: one combined flag test below */
 #ifdef CF_UNIT
@@ -452,6 +483,10 @@ void fm1_cstart(void)
         *d = 0;
     for (d = _pool_start; d < _pool_end; d++)
         *d = 0;
+#if CF_BLE
+    for (d = _ble_bss_start; d < _ble_bss_end; d++)
+        *d = 0;                                /* radio state is never retained across resets */
+#endif
     for (s = _data_load, d = _data_start; d < _data_end; s++, d++)
         *d = *s;
     for (s = _rt_load, d = _rt_start; d < _rt_end; s++, d++)

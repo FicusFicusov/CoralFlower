@@ -339,20 +339,23 @@ static void draw_edit(void)
 
 static void draw_generic(void)
 {
-    static const char *const PG_GLO[6] = {"Display", "MIDI", "Channels", "Play", "Reset", "OTG"};
+    static const char *const PG_GLO[6] = {"Display", "MIDI", "Channels", "Play", "Reset", "OTG & BLE"};
     flora_render(&flo, &fl_cv);
     draw_plant(Y_VIEW);
     fb_veil(0, Y_VIEW, FB_W, H_VIEW, FL_BG);   /* (the plant faint: the picture leads) */
     switch (cu.scr) {
     case SCR_GLO: {
         static const char *const H[2] = {"SELECT", "page"};
-        static void (*const V[6])(int) = {view_display, view_midi, view_midi, view_play, view_reset, view_usb};   /* (MIDI and
+        static void (*const V[6])(int) = {view_display, view_midi, view_midi, view_play, view_reset, view_usb}; /* (MIDI and
                                                                                                * Channels: one picture) */
         uint32_t p = cu.page[SCR_GLO] % 6u;
         draw_head(PG_GLO[p]);
         draw_pager((int)p, 6, 1, 0);
         draw_view(V[p]);
-        draw_hints(H, 1);
+        if (p == 5u) {
+            static const char *const BT_H[4] = {"SAVE", "hold", "SELECT", "page"};
+            draw_hints(BT_H, 2);
+        } else draw_hints(H, 1);
         break;
     }
     case SCR_BASS: {

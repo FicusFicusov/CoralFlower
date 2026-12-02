@@ -43,10 +43,18 @@ A `.fwsc` package made by `tools/build.py` holds three unmodified files from the
 licensed under the Apache License 2.0 (`LICENSES/Apache-2.0.txt`), not under the GPL, and their copyright stays with
 JieLi Technology. Every release carries the licence texts next to the package.
 
-## No vendor material
+## Bluetooth provenance
 
-No M-VAVE material is part of CoralFlower. The firmware links no vendor code and holds no vendor data. The packages
-hold only CoralFlower and the three SDK files above.
+Bluetooth MIDI uses the open Optimist stack (w0ts/optimist `498a3ae47c4f01a6c0cc891c794f8cd2ed78cd66`),
+through Melodee and ChoralRoot v0.46 `47a2d8048fb43b35a667135836bce46da7310ad9`. The stack, WL82 driver,
+BLE integration and supply sequence are GPL-3.0-only; notices remain in `firmware/src/ble/`, `firmware/src/cf_ble.*`
+and `firmware/hal/fm1_ble*.h`. `firmware/hal/fm1_rf_cal.h` is Charles Vestal's Apache-2.0 C rewrite of JieLi's
+calibration, with its original provenance and changes retained.
+
+`firmware/hal/ble_rf_tables.h` contains register/table values captured from M-VAVE V15 radio startup, via Optimist,
+Melodee and ChoralRoot. No upstream licence was stated for these captured data; their GPL header does not establish
+permission from M-VAVE. This experimental build includes them, as the donor does. The previous blanket claim that
+CoralFlower contained no vendor data therefore does not apply to BLE-enabled builds. See `docs/BLUETOOTH-MIDI.md`.
 
 ## Trademarks
 

@@ -170,6 +170,21 @@ jobs:
           for scenario in ui direct shared roots keys gates; do
             build/host/cf_usb_host_integration_test "$scenario"
           done
+          python3 tests/ble_tests.py
+          cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined \
+             -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_ble_integration_test.c -o build/host/cf_ble_integration_test -lm
+          for scenario in direct roots keys ui storage; do
+            build/host/cf_ble_integration_test "$scenario"
+          done
+          cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined \
+             -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_ble_ui_test.c -o build/host/cf_ble_ui_test -lm
+          build/host/cf_ble_ui_test
+          for fixture in cf_ble_usb_bridge_test fm1_ble_power_test; do
+            cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined "tests/$fixture.c" -o "build/host/$fixture"
+            "build/host/$fixture"
+          done
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
              tests/cf_usb_audio_mix_test.c -o build/host/cf_usb_audio_mix_test -lm

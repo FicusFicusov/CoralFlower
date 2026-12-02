@@ -15,6 +15,10 @@
                                                        * the palette as designed (cf_state.h: no panel correction);
                                                        * first, before cf_ui.c brings cf_state.h in */
 #define CF_UNIT 1
+#ifndef CF_BLE
+#define CF_BLE 0              /* the preview never opens a radio */
+#endif
+#include "../../firmware/src/cf_ble.h"
 #ifndef CF_EVENT_DIAG
 #define CF_EVENT_DIAG 0
 #endif
@@ -178,3 +182,6 @@ static void cf_ui_pump(void);
 #define CRB_UBOOT_GO() do { printf("restart: ROM USB boot\n"); fflush(stdout); exit(0); } while (0)
 #include "../../firmware/src/cf_shim.c"
 #include "../../firmware/src/cf_usb_host.c"
+
+static int cf_ble_quiet(void) { return !cf_usb_host_busy(); }
+#include "../../firmware/src/cf_ble.c"

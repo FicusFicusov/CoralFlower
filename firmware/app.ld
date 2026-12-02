@@ -35,6 +35,12 @@ SECTIONS
     .bss (NOLOAD) : { _bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); _bss_end = .; } > RAM
     .pool (NOLOAD) : { _pool_start = .; *(.pool*) . = ALIGN(4); _pool_end = .; } > POOL
     .noinit (NOLOAD) : { *(.noinit*) } > NOINIT
+    /* Radio state is volatile despite living after the retained crash records.
+     * fm1_cstart clears these linker bounds on every boot. */
+    .ble_bss (NOLOAD) : {
+        . = ALIGN(4); _ble_bss_start = .; *(.ble_bss*)
+        . = ALIGN(4); _ble_bss_end = .;
+    } > NOINIT
     _guard0 = 0x01C74000; _ustack_lo = 0x01C74100; _ustack_top = 0x01C7A000;
     _guard1 = 0x01C7A000; _sstack_lo = 0x01C7A100; _sstack_top = 0x01C7C000;
     /DISCARD/ : { *(.comment) *(.note*) }

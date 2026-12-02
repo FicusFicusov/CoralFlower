@@ -65,16 +65,15 @@ typedef struct {
 static cr_mch_t cr_mch[2];                       /* parts 0 / 1 (CHORD / BASS) */
 static uint8_t cr_mnote[2][128];                 /* 1: a MIDI note-on holds it; | CR_MPED: the pedal does */
 static uint8_t cr_mheld[2];                      /* notes cr_mnote holds per part (CC 123's check), at most 128 */
-/* Per pitch: USB/TRS key-down bits 1/2, pedal-held bits 8/16.
- * Source 3 is reserved: Bluetooth comes later and is ignored here. A shared
+/* Per pitch: USB/TRS/BLE key-down bits 1/2/4, pedal-held bits 8/16/32. A shared
  * pitch stays until every source releases it, regardless of note-on order. */
 static uint8_t cr_msource[2][128] __attribute__((section(".pool")));
-static uint8_t cr_musb_ctl[2]; /* last writer of pedal/bend/wheel/expression/pressure/breath/foot/porta */
-#define CF_MKEYS 3u
+static uint8_t cr_musb_ctl[2], cr_mble_ctl[2]; /* last writer of pedal/bend/wheel/expression/pressure/breath/foot/porta */
+#define CF_MKEYS 7u
 #define CF_MPED_SHIFT 3u
 static uint32_t cf_midi_source_bit(uint32_t source)
 {
-    return source >= 1u && source <= 2u ? 1u << (source - 1u) : 0u;
+    return source >= 1u && source <= 3u ? 1u << (source - 1u) : 0u;
 }
 
 static cr_mch_t *cr_mchan(uint32_t p)
@@ -512,7 +511,7 @@ static void cf_click_mix(int32_t *out, uint32_t n)
 static uint16_t cf_xq[CF_XQ];                    /* note | down << 7 */
 static uint32_t cf_xq_ms[CF_XQ];                 /* when it came (fm1_ms) */
 static volatile uint32_t cf_xq_w, cf_xq_r;
-static volatile uint32_t cf_xlost_w[2];
+static volatile uint32_t cf_xlost_w[3];
 static volatile uint8_t cf_xlost;
 static void cf_xq_put(uint32_t note, uint32_t down, uint32_t ms, uint32_t source)
 {
@@ -527,7 +526,7 @@ static void cf_xq_put(uint32_t note, uint32_t down, uint32_t ms, uint32_t source
     cf_xq_w = w + 1u;
 }
 
-/* usb.c's midi_in_q (USB and TRS) is drained here: notes on the chord / bass channels play the parts directly
+/* usb.c's midi_in_q (USB, TRS and Bluetooth) is drained here: notes on the chord / bass channels play the parts directly
  * (cr_midi.c crm_map, ChoralRoot's), with the pedal, bend and controllers (midi_event above) */
 static uint8_t cfx_direct;                       /* NOTES IN was Direct at the last look (cf_midi_in) */
 static void cf_midi_source_release(uint32_t source)
@@ -535,7 +534,7 @@ static void cf_midi_source_release(uint32_t source)
     uint32_t p, n, bit = cf_midi_source_bit(source);
     if (!bit) return;
     for (p = 0; p < 2u; p++) {
-        uint32_t ctl = source == 1u ? cr_musb_ctl[p] : 0u;
+        uint32_t ctl = source == 1u ? cr_musb_ctl[p] : cr_mble_ctl[p];
         for (n = 0; n < 128u; n++) {
             uint32_t owned = cr_msource[p][n];
             if (!owned)
@@ -555,6 +554,7 @@ static void cf_midi_source_release(uint32_t source)
         if (ctl & 64u) trk[p].foot = 0;
         if (ctl & 128u) trk[p].porta = 0;
         if (source == 1u) cr_musb_ctl[p] = 0;
+        else cr_mble_ctl[p] = 0;
     }
     /* A boundary per source: two detachments before a UI frame must not
      * discard new notes received between them from the surviving source. */
@@ -606,16 +606,21 @@ static void cf_midi_source(uint32_t p, uint32_t status, uint32_t d1, uint32_t so
         else if (d1 == 121u) bit = 255u;
     }
     cr_musb_ctl[p] = (uint8_t)((cr_musb_ctl[p] & ~bit) | (source == 1u ? bit : 0u));
+    cr_mble_ctl[p] = (uint8_t)((cr_mble_ctl[p] & ~bit) | (source == 3u ? bit : 0u));
 }
 
 static void cf_midi_in(void)
 {
     uint32_t w = mi_w;
-    uint32_t lost = usb_midi_lost ? 1u : 0u;
+    uint32_t lost = (usb_midi_lost ? 1u : 0u) | (ble_midi_lost ? 4u : 0u);
     uint8_t en[2] = {1, 1}, ch[2];
     if (lost & 1u) {
         usb_midi_lost = 0;
         cf_midi_source_release(1u);
+    }
+    if (lost & 4u) {
+        ble_midi_lost = 0;
+        cf_midi_source_release(3u);
     }
     ch[0] = cfp_cfg.ch_chord;
     ch[1] = cfp_cfg.ch_bass;
@@ -635,7 +640,7 @@ static void cf_midi_in(void)
         uint32_t d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
         mi_r++;
         if (!cf_midi_source_bit(midi_in_source[at]))
-            continue;                          /* unsupported source (Bluetooth comes later) */
+            continue;                          /* unsupported source */
         if (lost & cf_midi_source_bit(midi_in_source[at]))
             continue;                          /* stale events of the lost source only */
         if (status >= 0xF8u || status == 0xF2u) {
