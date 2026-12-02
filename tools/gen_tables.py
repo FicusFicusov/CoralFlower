@@ -40,6 +40,20 @@ def main(path):
     # (1025 points: SINE[i + 1] needs no wrap; the users mask)
     sine = [int(round(32767 * math.sin(2 * math.pi * i / 1024))) for i in range(1025)]
     L += arr("SINE", "int16_t", sine)
+    # Pack the value and the signed slope at each interpolation point.
+    # Both fit 16 bits. The target copies these read-only tables with RAM code.
+    L += ["#ifdef CF_UNIT", "#define CF_SEGMENT_TABLES 1",
+          "#if defined(__APPLE__) || defined(__linux__) || defined(_WIN32)",
+          "#define TABLE_DSP", "#else",
+          '#define TABLE_DSP __attribute__((section(".ram_text.lut")))', "#endif", "#endif"]
+
+    def segments(name, values):
+        rows = arr(name, "uint32_t", [(a & 65535) | (((b - a) & 65535) << 16)
+                                       for a, b in zip(values, values[1:])])
+        rows[0] = rows[0].replace("const uint32_t", "const TABLE_DSP uint32_t")
+        return ["#ifdef CF_SEGMENT_TABLES"] + rows + ["#endif"]
+
+    L += segments("SINE_SEGMENTS", sine)
     # CZ-1 (cz_native.c cz_native_wave): the chip's carrier at its 2048 phases, (pd_cos((p << 5) + (p >> 6)) + 32767) >> 1
     # with engines.c's pd_cos and dsp.c's sine_i in integers as the firmware did per sample (tests/cr_cz_test.c compares)
     def sine_i(ph):
@@ -94,7 +108,26 @@ def main(path):
     dms = [5.0 * (800 ** (v / 127)) for v in range(128)]
     L += arr("DECAY_K", "uint16_t", [min(65535, int(65536 * math.exp(-6.9 / (m / 1000 * FS)))) for m in dms])
     # soft clip curve for |x| in 0..2 (Q12 in, Q15 out): tanh
-    L += arr("TANH_Q15", "int16_t", [int(32767 * math.tanh(i / 256 * 2)) for i in range(257)])
+    tanh = [int(32767 * math.tanh(i / 256 * 2)) for i in range(257)]
+    L += arr("TANH_Q15", "int16_t", tanh)
+    L += segments("TANH_SEGMENTS", tanh)
+    # Exact integer arithmetic of drum_voice.c (dv_exp2) and dsp.c (softclip).
+    # A kit parameter has 128 settings. Resolve these outside the note-on path.
+    def drum_exp2(x):
+        f = x & 4095
+        m = 65536 + ((f * (45594 + ((f * (14851 + ((f * 5092) >> 12))) >> 12))) >> 12)
+        return m << (x >> 12)
+
+    def drive_makeup(drive):
+        gain = 4096 + drive * 3 * 4096 // 127
+        x = (19661 * gain) >> 12
+        i = x >> 8
+        clip = tanh[256] if i >= 256 else tanh[i] + (((tanh[i + 1] - tanh[i]) * (x & 255)) >> 8)
+        return (19661 << 15) // clip
+
+    L += arr("DS_TAU_US", "uint32_t", [((drum_exp2(v * 4096 // 10) >> 8) * 300) >> 8 for v in range(128)])
+    L += arr("DS_MAKEUP_Q15", "uint16_t", [drive_makeup(v) for v in range(128)])
+    L += arr("DS_LEVEL_GAIN", "uint16_t", [drum_exp2(v * 4096 // 12) >> 12 for v in range(128)])
     L += fm6_tables()
     Path(path).write_text("\n".join(L) + "\n")
     print(f"tables: {path}")

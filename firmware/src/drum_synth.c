@@ -100,7 +100,7 @@ static int32_t ds_rng = 0x2F6B1D3;               /* VARY's dice (one for every l
 /* 0..127 -> a time (us): 0.3 ms x 2^(v / 10), 0.3 ms .. 2 s */
 static uint32_t ds_tau(uint32_t v)
 {
-    return ((dv_exp2(v * 4096u / 10u) >> 8) * 300u) >> 8;
+    return DS_TAU_US[v];
 }
 
 /* A and B at m (0..127), value by value; the kinds are A's */
@@ -163,8 +163,8 @@ static void ds_strike(ds_voice_t *v, const ds_kit_t *K, uint32_t sn, int32_t st,
     v->gc = s.click * 258;
     g = 4096 + s.drive * 3 * 4096 / 127;                      /* DRIVE: x1 .. x4 into the soft clip, Q12 */
     v->gd = s.drive ? g : 0;
-    v->gm = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * g) >> 12));   /* (the level kept) */
-    v->out = (int32_t)((dv_exp2(s.level * 4096u / 12u) >> 12) * (lvl < 100u ? lvl : 100u) / 100u);   /* LEVEL: 0.5 dB
+    v->gm = DS_MAKEUP_Q15[s.drive];
+    v->out = (int32_t)(DS_LEVEL_GAIN[s.level] * (lvl < 100u ? lvl : 100u) / 100u);   /* LEVEL: 0.5 dB
                                                   * a step, 96 is x1 (Q12), 127 +15.5 dB */
     v->out += (v->out * ((r[3] * (int32_t)vary) >> 8)) >> 15;  /* the level: +-8 % at VARY 40 */
     v->fk = 8192 - s.res * 6144 / 127;                         /* damping 2 .. 0.5 (Q up to 2) */
@@ -277,6 +277,26 @@ static __attribute__((noinline)) void ds_noise(ds_voice_t *v, int32_t *y, uint32
         ds_fmetal(v, y, n, (v->gf * (13107 + (((an >> 5) * 19661) >> 15))) >> 15);
     else if (v->src != DSN_WHITE)
         ds_metal(v, y, n);
+    /* A single-hit noise envelope uses the freshly generated sample only
+     * once. Apply its gain here instead of storing and rereading a block. */
+    if (!v->teeth && v->tail != 2 && te <= 4u &&
+        (v->src == DSN_WHITE || v->src == DSN_RING)) {
+        if (v->src == DSN_WHITE) {
+            for (i = 0; i < n; i++) {
+                int32_t white = DV_NOISE(v);
+                an += dan;
+                y[i] = (((white * (an >> 5)) >> 15) * gn) >> 15;
+            }
+        } else {
+            for (i = 0; i < n; i++) {
+                int32_t white = DV_NOISE(v), metal = y[i];
+                int32_t sample = ((metal * white) >> 15) + ((metal * v->gf) >> 15) + ((white * v->gz) >> 15);
+                an += dan;
+                y[i] = (((sample * (an >> 5)) >> 15) * gn) >> 15;
+            }
+        }
+        return;
+    }
     if (v->src == DSN_WHITE)
         for (i = 0; i < n; i++)
             y[i] = DV_NOISE(v);
@@ -343,6 +363,26 @@ static __attribute__((noinline)) void ds_out(ds_voice_t *v, int32_t *y, uint32_t
         ce = (ce * v->kc) >> 15;
     }
     v->ce = ce;
+    /* Grit holds the quantized sample. Drive and the output knee have no
+     * memory: evaluate them once per change of the held sample. */
+    if (v->hn > 1u) {
+        int32_t held = v->hv, value = soft_knee((held * out) >> 12, 16384);
+        uint32_t remaining = v->hc;
+        for (i = 0; i < n; i++) {
+            if (!--remaining) {
+                int32_t sample = y[i];
+                if (v->gd)
+                    sample = (softclip((sample * v->gd) >> 12) * v->gm) >> 15;
+                held = (sample + ((~v->hq + 1) >> 1)) & v->hq;
+                value = soft_knee((held * out) >> 12, 16384);
+                remaining = v->hn;
+            }
+            y[i] = value;
+        }
+        v->hv = held;
+        v->hc = (uint8_t)remaining;
+        return;
+    }
     if (v->gd)
         for (i = 0; i < n; i++)
             y[i] = (softclip((y[i] * v->gd) >> 12) * v->gm) >> 15;
