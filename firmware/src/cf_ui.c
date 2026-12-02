@@ -324,6 +324,12 @@ static void ui_knob_info(int k, cf_knob_t *o)
     case SCR_SQED: sq_knob_info(k, o); break;
     case SCR_GLO:
         switch (cu.page[SCR_GLO]) {
+        case 5: /* temporary USB port role */
+            if (k == 0) {
+                kfmt(o->name, 12, "OTG");
+                kfmt(o->val, 14, cf_usb_host_wanted() ? "On" : "Off");
+            } else o->dis = 1;
+            break;
         case 0: /* Display */
             if (k == 0) { kfmt(o->name, 12, "COLOR"); kfmt(o->val, 14, CF_THEMES[cs.accent % CF_NTHEMES].name); }
             if (k == 1) {
@@ -551,6 +557,9 @@ static void ui_knob_turn(int k, int d)
     case SCR_SQED: sq_knob_turn(k, d); break;
     case SCR_GLO:
         switch (cu.page[SCR_GLO]) {
+        case 5:
+            if (k == 0) cf_usb_host_set((uint32_t)(d > 0));
+            break;
         case 0:
             if (k == 0)
                 cs.accent = (uint8_t)wrapi(cs.accent + d, CF_NTHEMES);
@@ -645,7 +654,7 @@ static void ui_say(const char *a, const char *b)
 static uint32_t screen_pages(uint32_t scr)
 {
     if (scr == SCR_GLO)
-        return 5u;                               /* Display, MIDI, Channels, Play, Reset */
+        return 6u;                               /* Display, MIDI, Channels, Play, Reset, OTG */
     if (scr == SCR_ENV)
         return 3u;                               /* chord + bass, chord, bass */
     if (scr == SCR_ARP)
@@ -1308,10 +1317,12 @@ static void ui_note_key_aged(int key, int down, int age_ms)   /* age_ms: -1 the 
 /* an outside keyboard's notes (NOTES IN FM-1 keys or Roots; cf_out.c cf_xq): FM-1 keys folds each note by octaves
  * into F3..G5 and presses that key (the FM-1's own key down too: nothing more); Roots sends it as a root at its
  * pitch, but on the SEQUENCER's DRUMS row, where the keys are drum pads, as a key. A note goes up the way it went down */
+static uint8_t cf_xsource[128] __attribute__((section(".pool"))); /* USB=1, TRS=2; Bluetooth comes later */
 static void cf_xnote_up(uint32_t n)              /* outside note n let go: its root, or the FM-1 key it pressed */
 {
     uint32_t v = cu.xnote[n & 127u], k;
     cu.xnote[n & 127u] = 0;
+    cf_xsource[n & 127u] = 0;
     if (v == 0xFFu) {
         if (cu.xroots)
             cu.xroots--;
@@ -1336,13 +1347,29 @@ static void cf_xnotes_up_all(void)
 }
 static void cf_xq_drain(void)
 {
-    uint32_t w = cf_xq_w;
+    uint32_t w, lost, lost_w[2], n;
+    fm1_irq_off();
+    w = cf_xq_w;
+    lost = cf_xlost;
+    for (n = 0; n < 2u; n++) lost_w[n] = cf_xlost_w[n];
+    cf_xlost = 0;
+    fm1_irq_on();
+    if (lost)
+        for (n = 0; n < 128u; n++)
+            if (cf_xsource[n] & lost) {
+                cf_xsource[n] &= (uint8_t)~lost;
+                if (!cf_xsource[n]) cf_xnote_up(n);
+            }
     while (cf_xq_r != w) {
         uint32_t e = cf_xq[cf_xq_r % CF_XQ], n = e & 0x7Fu, down = (e >> 7) & 1u, k;
+        uint32_t source = (e >> 8) & CF_MKEYS, at = cf_xq_r;
         uint32_t age = fm1_ms - cf_xq_ms[cf_xq_r % CF_XQ];
         cf_xq_r++;
+        if ((lost & source) && (int32_t)(at - lost_w[source == 2u ? 1u : 0u]) < 0)
+            continue;
         cu.idle_ms = 0;
         if (down) {
+            cf_xsource[n] |= (uint8_t)source;
             if (cu.xnote[n])
                 continue;                        /* (already down: a repeated note-on) */
             if (cs.notes_in == CF_NI_ROOTS && !sq_frame_trk(SQ_DRUMS)) {
@@ -1363,7 +1390,8 @@ static void cf_xq_drain(void)
                     ui_note_key_aged((int)k, 1, age <= 250u ? (int)age : 0);
             }
         } else {
-            cf_xnote_up(n);
+            cf_xsource[n] &= (uint8_t)~source;
+            if (!cf_xsource[n]) cf_xnote_up(n);
         }
     }
 }

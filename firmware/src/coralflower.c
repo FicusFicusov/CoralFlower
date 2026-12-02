@@ -160,6 +160,11 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n);
 #include "cf_fx.c"                        /* the effects chain (cr_fx.c's delay, reverb and chorus in it) */
 
 /* ------------------------------------------------------------ MIDI --- */
+#ifndef CR_USB_HOST
+#define CR_USB_HOST 1             /* manual, receive-only role; loaders retain usb.c's default 0 */
+#endif
+#include "cf_usb_host.h"
+#define UH_ABORT() cf_usb_host_abort()
 #include "usb.c"
 #if FELUCCA_UART
 #include "midi_uart.c"
@@ -202,6 +207,7 @@ static void cf_ui_pump(void);
 #include "fm6_store.c"
 #include "cf_backup.c"                     /* backup / restore over SysEx (after usb.c, the stores, cf_ui.c, cf_settings.c) */
 #include "cf_shim.c"
+#include "cf_usb_host.c"
 
 /* ----------------------------------------------------------- update --- */
 #if FELUCCA_OTA

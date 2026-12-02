@@ -317,12 +317,22 @@ static void fm1_main(void)
         uint32_t m = fm1_ms;
         CFU_MARK(CFU_HOUSEKEEPING);
         fm1_wdt_feed();
-        usb_retry(fm1_ms);
-#if FELUCCA_UAC
-        if (ua_off_apply(fm1_ms))                       /* Options > USB Record: the host re-reads (a second off
-                                                         * the bus; the setting is saved as any other, cr_settings.c) */
-            ui_message("USB RECONNECTING");
+#if CR_USB_HOST
+        if (uh.role) {                                 /* !uh.on && !uh.want: one combined flag test below */
+#ifdef CF_UNIT
+            cf_usb_host_task(m);
+#else
+            uh_task(m);
 #endif
+        } else
+#endif
+        {
+            usb_device_retry(fm1_ms);
+#if FELUCCA_UAC
+            if (ua_device_off_apply(fm1_ms))             /* Options > USB Record: reattach after the setting settles */
+                ui_message("USB RECONNECTING");
+#endif
+        }
         if (fm1_ms > BG_SETTLE_MS && bootguard.pending)  /* a crash or hang in the first 30 s counts */
             bootguard_settled(&bootguard);              /* (SAFE MODE stays for this session: cr_safe) */
         {

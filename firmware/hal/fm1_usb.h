@@ -5,6 +5,7 @@
  * MIDI / CDC / SysEx) is the driver src/usb.c, shared with the update loader
  * and the host tests; this header is every USB register access it makes.
  *
+ *   fm1_usb_host_attach(ep0) / fm1_usb_line()   host mode: pull-downs, PHY, VBUS valid; D+/D- levels
  *   fm1_usb_reset()        CON0 = CON1 = 0, pads detached; wait >= 20 ms
  *   fm1_usb_attach(ep0)    clock, EP DMA defaults, PHY on, D+ pull-up
  *   fm1_usb_off()          detach: controller off, pads inputs
@@ -64,6 +65,30 @@ FM1_INLINE void fm1_usb_off(void)
     FM1_USB_CON0 = 0;
     FM1_USB_IO_CON0 = 0x0Cu;
 }
+
+#ifndef FELUCCA_LOADER
+/* Melodee 3fe570d via ChoralRoot v0.31 (bc459c2), after the AC79 SDK's usb_h_sie_init(0).
+ * The caller waits >= 20 ms after reset and after attach, then sets DEVCTL = 3.
+ * This enables host pull-downs and the PHY; it does not supply power to USB peripherals. */
+FM1_INLINE void fm1_usb_host_attach(void *ep0)
+{
+    uint32_t n;
+    FM1_CLK_CON1 &= ~3u;
+    FM1_USB_EP0_ADR = (uint32_t)(uintptr_t)ep0;
+    for (n = 1; n <= 3u; n++)
+        FM1_USB_EP_RADR(n) = (uint32_t)(uintptr_t)ep0;
+    FM1_USB_EP4_RADR = (uint32_t)(uintptr_t)ep0;
+    FM1_USB_CON0 = 0;
+    FM1_USB_CON1 = 0;
+    FM1_USB_IO_CON0 = 0;
+    FM1_USB_IO_CON0 |= (1u << 10) | (1u << 9) | (1u << 5) | (1u << 4);
+    FM1_USB_IO_CON0 &= ~((1u << 11) | (1u << 8));
+    FM1_USB_CON0 |= 0x25u;                              /* PHY_ON | USB_NRST | VBUS */
+}
+
+/* D+ / D- single-ended levels: zero means no peripheral pull-up. */
+FM1_INLINE uint32_t fm1_usb_line(void) { return (FM1_USB_CON0 >> 16) & 3u; }
+#endif
 
 /* SIE access through CON1: only while CON0.bit2 (USB_NRST) is set */
 FM1_INLINE uint32_t fm1_usb_sie_on(void) { return FM1_USB_CON0 & 4u; }

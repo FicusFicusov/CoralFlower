@@ -159,6 +159,17 @@ jobs:
           cc -std=c11 -O1 -g -w -fsanitize=address,undefined -fno-omit-frame-pointer \
              tests/cf_usb_disconnect_test.c -o build/host/cf_usb_disconnect_test
           build/host/cf_usb_disconnect_test
+          for ota in 0 1; do
+            cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DFELUCCA_OTA="$ota" \
+               tests/usb_host_test.c -o build/host/usb_host_test
+            build/host/usb_host_test
+          done
+          cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB \
+             -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_usb_host_integration_test.c -o build/host/cf_usb_host_integration_test -lm
+          for scenario in ui direct shared roots keys gates; do
+            build/host/cf_usb_host_integration_test "$scenario"
+          done
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
              tests/cf_usb_audio_mix_test.c -o build/host/cf_usb_audio_mix_test -lm

@@ -163,6 +163,7 @@ static void cf_ui_pump(void);
 #include "../../firmware/src/cf_fb.c"
 #include "../../firmware/src/cf_sound.c"
 #include "../../firmware/src/cf_state.h"
+#include "../../firmware/src/cf_usb_host.h"
 #include "../../firmware/src/cf_draw.c"
 #include "../../firmware/src/cf_settings.c"
 #include "../../firmware/src/cf_ui.c"
@@ -176,3 +177,4 @@ static void cf_ui_pump(void);
 #define CRB_UPDATE_SCREEN(t) printf("update: screen '%s'\n", (t))
 #define CRB_UBOOT_GO() do { printf("restart: ROM USB boot\n"); fflush(stdout); exit(0); } while (0)
 #include "../../firmware/src/cf_shim.c"
+#include "../../firmware/src/cf_usb_host.c"

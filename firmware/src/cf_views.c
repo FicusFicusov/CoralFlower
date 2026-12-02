@@ -235,6 +235,76 @@ static void view_display(int x0)
     }
 }
 
+/* ------------------------------------------------- GLOBAL > OTG --- */
+static uint32_t cv_link_seen, cv_link_ms;
+/* Compact instruments with the same pixel primitives as the other GLO pages.
+ * Packet motion is driven by actual transport counters; scanning waves only
+ * mean discovery. No fake notes, no additional canvas or audio work. */
+static void cv_link_peer(int x, int y, int keyboard, uint8_t ink, int lit)
+{
+    int i;
+    if (keyboard) {
+        fb_rbox(x, y + 2, 49, 25, 3, cf_panel(2));
+        fb_rframe(x, y + 2, 49, 25, ink);
+        fb_rect(x + 4, y + 6, 12, 3, C_ACC(2));
+        for (i = 0; i < 7; i++) fb_rect(x + 4 + i * 6, y + 13, 5, 10,
+                lit && i == (int)(cv_link_seen % 7u) ? C_ACC(0) : FL_INK2);
+        for (i = 0; i < 6; i++)
+            if (i != 2) fb_rect(x + 8 + i * 6, y + 13, 3, 5, FL_BG);
+    } else {
+        fb_rbox(x + 4, y, 41, 26, 3, cf_panel(2));
+        fb_rframe(x + 4, y, 41, 26, ink);
+        fb_rect(x + 8, y + 4, 33, 16, FL_BG);
+        for (i = 0; i < 4; i++) {
+            int h = lit ? 3 + (int)((cu.now / 100u + (uint32_t)i * 3u) % 10u) : 4;
+            fb_rect(x + 12 + i * 7, y + 17 - h, 3, h, lit ? C_ACC(1) : FL_INK3);
+        }
+        fb_rect(x, y + 28, 49, 2, FL_INK3);
+    }
+}
+
+static void view_usb(int x0)
+{
+    x0 += 44;
+    int y = VIEW_Y, host = cf_usb_host_wanted() != 0u, usb = cf_usb_host_connected() != 0u;
+    uint32_t events = cf_usb_host_events();
+    int age, i;
+    const char *line = cf_usb_host_status();
+    const char *hint = host ? "keyboard needs its own power" : "turn OTG on for a keyboard";
+    if (events != cv_link_seen) { cv_link_seen = events; cv_link_ms = cu.now; }
+    age = cv_link_ms ? (int)(cu.now - cv_link_ms) : 600;
+    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, host ? "OTG IN" : "USB", FL_INK2, 1);
+    cv_link_peer(x0 + 2, y + 17, host, usb ? C_ACC(1) : FL_INK3, usb && age < 400);
+    /* USB cable: a visible gap until attached; arrow into FM-1 in OTG mode. */
+    fb_hline(x0 + 51, y + 31, 15, FL_INK3);
+    fb_hline(x0 + 73, y + 31, 16, FL_INK3);
+    if (usb) {
+        fb_hline(x0 + 66, y + 31, 7, C_ACC(2));
+        fb_line(x0 + 80, y + 28, x0 + 84, y + 31, C_ACC(1));
+        fb_line(x0 + 80, y + 34, x0 + 84, y + 31, C_ACC(1));
+        if (age < 400) fb_rect(x0 + 52 + age * 31 / 400, y + 29, 4, 4, C_ACC(0));
+    } else {
+        int b = (int)((cu.now / 450u) & 1u);
+        fb_rframe(x0 + 61 + b, y + 28, 6, 7, FL_INK2);
+        fb_rframe(x0 + 72 - b, y + 28, 6, 7, FL_INK2);
+    }
+
+    /* FM-1 in the centre, including its little plant. */
+    fb_rbox(x0 + 90, y + 10, 37, 39, 4, cf_panel(2));
+    fb_rframe(x0 + 90, y + 10, 37, 39, FL_INK2);
+    for (i = 0; i < 3; i++) fb_rbox(x0 + 94, y + 16 + i * 9, 3, 3, 1, FL_INK3);
+    fb_rect(x0 + 101, y + 15, 21, 24, FL_BG);
+    fb_vline(x0 + 112, y + 23, 11, C_ACC(1));
+    fb_line(x0 + 112, y + 27, x0 + 108, y + 23, C_ACC(2));
+    fb_line(x0 + 112, y + 25, x0 + 116, y + 21, C_ACC(1));
+    fb_rect(x0 + 110, y + 19, 5, 3, C_ACC(0));
+    for (i = 0; i < 5; i++) fb_rect(x0 + 94 + i * 6, y + 40, 4, 5, C_ACC(2));
+    fb_text_c(&CF_FONT_MICRO, x0 + 109, y + 1, "FM-1", FL_INK2, 1);
+    fb_text_halo(&CF_FONT_UI, x0 + 64 - fb_text_w(&CF_FONT_UI, line, 1) / 2,
+                 y + 50, line, FL_INK2, FL_BG, 1);
+    draw_chip_text_c(y + 65, hint, FL_INK2);
+}
+
 /* ----------------------------------------------------- GLOBAL > MIDI --- */
 /* the unit, its USB cable, two lanes out of it: the chord part on its channel, the bass on its own; a note sent runs
  * along its lane. MIDI OUT Off: the lanes dark, cut */
