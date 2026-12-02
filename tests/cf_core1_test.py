@@ -18,9 +18,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def build(root, output, diagnostic=1, legacy=False):
+def build(root, output, diagnostic=1, legacy=False, whole_parts=True):
     subprocess.run(["cc", "-std=gnu11", "-O2", "-g", "-w", "-pthread", "-DEMU_WEB",
                     f"-DCF_EVENT_DIAG={diagnostic}", "-Itools/emu/web/compat", "-Ibuild/gen", "-Ifirmware/src",
+                    *([] if whole_parts else ['-DCF_WHOLE_PARTS=0']),
                     *(['-DCF_CORE1_LEGACY_BASELINE'] if legacy else []),
                     "tests/cf_core1_test.c", "-lm", "-o", str(output)], cwd=root, check=True)
 
@@ -46,6 +47,8 @@ def main():
     args = ap.parse_args()
     out = args.out.resolve(); out.mkdir(parents=True, exist_ok=True)
     exe = out/'core1-test'; build(ROOT, exe)
+    voice_split = out/'voice-split-test'
+    build(ROOT, voice_split, whole_parts=False)
     baseline = None
     if args.baseline:
         root = args.baseline.resolve()
@@ -64,9 +67,18 @@ def main():
                 assert row[k] == serial[k], ('baseline differs', preset, k)
         print(f'PASS preset {preset}: exact PCM, frames, voices; parallel / delayed / refused / failed startup', flush=True)
     for preset in (0, 25, 30):
-        result.append(run(exe, 'partial', preset, out))
-        result.append(run(exe, 'drum-fault', preset, out))
+        result.append(run(voice_split, 'partial', preset, out))
+        result.append(run(voice_split, 'drum-fault', preset, out))
     print('PASS partially advanced FM/VA voices: held worker, no duplicate render, gain ramp and serial continuation', flush=True)
+    layer_reference = run(voice_split, 'layer-serial', 8, out)
+    result.append(layer_reference)
+    for mode in ('parallel', 'gated', 'refuse', 'drums', 'fault', 'drum-fault'):
+        row = run(voice_split, 'layer-' + mode, 8, out)
+        result.append(row)
+        if mode not in ('fault', 'drum-fault'):
+            for field in ('sha256', 'frames', 'coverage', 'parts'):
+                assert row[field] == layer_reference[field], (mode, field)
+    print('PASS FM chord with VA layer: exact PCM on a pthread, refused or delayed dispatch, edited patch survives fault', flush=True)
     if args.mutants:
         with tempfile.TemporaryDirectory(prefix='cf-core1-') as td:
             root = Path(td)
@@ -80,12 +92,15 @@ def main():
                  'if (0) cf_c1_drum_render();', 'parallel'),
                 ('duplicate-drums', 'firmware/src/fx.c', 'if (t == &trk[DRUM_PART0] && cf_c1.drum_ready)',
                  'if (0 && t == &trk[DRUM_PART0] && cf_c1.drum_ready)', 'parallel'),
+                ('unprepared-fm-chord', 'firmware/src/fx.c', '    fm6_block(chord);',
+                 '    (void)chord;', 'layer-gated'),
             ):
                 p = root/file; healthy = p.read_text(); assert before in healthy
                 p.write_text(healthy.replace(before, after, 1))
-                mutant = out/name; build(root, mutant)
-                row = run(mutant, mode, 0, out, name, must_pass=False); result.append(row)
-                good = next(r for r in result if r['mode'] == 'serial' and r['preset'] == 0)
+                mutant = out/name; build(root, mutant, whole_parts=False)
+                layer_case = mode.startswith('layer-')
+                row = run(mutant, mode, 8 if layer_case else 0, out, name, must_pass=False); result.append(row)
+                good = layer_reference if layer_case else next(r for r in result if r['mode'] == 'serial' and r['preset'] == 0)
                 assert row['rc'] or row['sha256'] != good['sha256'], f'oracle missed {name}'
                 p.write_text(healthy)
                 print(f'PASS negative control: {name} rejected', flush=True)

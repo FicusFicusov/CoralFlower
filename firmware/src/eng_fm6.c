@@ -577,6 +577,9 @@ static int fm6_playing(const track_t *t, uint32_t i)
 }
 
 /* POLY: the voice for a key (chooseNote): free over key-up over the same note, the oldest key first */
+#if CF_CORE1 && CF_VLOAD
+static int fm6_tail_under_pressure(track_t *t);
+#endif
 static uint32_t fm6_alloc(track_t *t, uint32_t note)
 {
     fm6_part_t *P = FM6P(t);
@@ -584,20 +587,26 @@ static uint32_t fm6_alloc(track_t *t, uint32_t note)
     int32_t bs = -1;
     if (!P)
         return 0;
+    int tight = voice_tight, best_playing = 0;
+#if CF_CORE1 && CF_VLOAD
+    if (tight) tight = fm6_tail_under_pressure(t);
+#endif
     k = best = P->pt.rr % FM6_POLY;
     for (i = 0; i < FM6_POLY; i++) {                     /* (Dexed's 16; ChoralRoot may cap it: FM6_POLY) */
-        int32_t sc = (fm6_playing(t, k) ? 0 : 4) + (t->v[k].gate ? 0 : 2) + (P->v[k].played && t->v[k].note == note);
-        if (voice_tight && fm6_playing(t, k) && !t->v[k].gate)
+        int playing = fm6_playing(t, k);
+        int32_t sc = (playing ? 0 : 4) + (t->v[k].gate ? 0 : 2) + (P->v[k].played && t->v[k].note == note);
+        if (tight && playing && !t->v[k].gate)
             sc = 7 + (P->v[k].played && t->v[k].note == note);   /* (the core near its end: a release tail before a free
                                                           * voice, voice.c voice_tight) */
         if (sc > bs || (sc == bs && t->v[k].age < t->v[best].age)) {
             best = k;
+            best_playing = playing;
             bs = sc;
         }
         k = (k + 1u) % FM6_POLY;
     }
     P->pt.rr = (uint8_t)((best + 1u) % FM6_POLY);
-    P->pt.steal = (uint8_t)fm6_playing(t, best);
+    P->pt.steal = (uint8_t)best_playing;
     return best;
 }
 

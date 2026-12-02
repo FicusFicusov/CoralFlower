@@ -51,21 +51,26 @@ static void lcd_data(const void *p, uint32_t n)
     lcd_busy = 1;                  /* completed by lcd_sync */
 }
 
+static uint32_t lcd_window_x = ~0u, lcd_window_y = ~0u;
+
 static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
 {
+    /* ST7789 retains the row and column windows across RAMWR commands.
+     * Rows of neighbouring dirty rectangles commonly share one axis. */
+    uint32_t xs = x0 | x1 << 16, ys = y0 | y1 << 16;
     lcd_sync();
-    lcd_small[0] = (uint8_t)(x0 >> 8);
-    lcd_small[1] = (uint8_t)x0;
-    lcd_small[2] = (uint8_t)(x1 >> 8);
-    lcd_small[3] = (uint8_t)x1;
-    lcd_cmd(0x2A);
-    lcd_data(lcd_small, 4);
-    lcd_small[4] = (uint8_t)(y0 >> 8);       /* own bytes: the x transfer may still read [0..3] */
-    lcd_small[5] = (uint8_t)y0;
-    lcd_small[6] = (uint8_t)(y1 >> 8);
-    lcd_small[7] = (uint8_t)y1;
-    lcd_cmd(0x2B);
-    lcd_data(lcd_small + 4, 4);
+    if (xs != lcd_window_x) {
+        lcd_small[0] = (uint8_t)(x0 >> 8); lcd_small[1] = (uint8_t)x0;
+        lcd_small[2] = (uint8_t)(x1 >> 8); lcd_small[3] = (uint8_t)x1;
+        lcd_cmd(0x2A); lcd_data(lcd_small, 4);
+        lcd_window_x = xs;
+    }
+    if (ys != lcd_window_y) {
+        lcd_small[4] = (uint8_t)(y0 >> 8); lcd_small[5] = (uint8_t)y0;
+        lcd_small[6] = (uint8_t)(y1 >> 8); lcd_small[7] = (uint8_t)y1;
+        lcd_cmd(0x2B); lcd_data(lcd_small + 4, 4);
+        lcd_window_y = ys;
+    }
     lcd_cmd(0x2C);
 }
 
@@ -133,6 +138,7 @@ static const uint8_t LCD_SEQ[] = {
 
 static void lcd_init(void)
 {
+    lcd_window_x = lcd_window_y = ~0u;
     uint32_t r, x;
     fm1_lcd_hw_init();
     lcd_spin(2000000u);

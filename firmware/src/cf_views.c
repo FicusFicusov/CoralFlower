@@ -235,6 +235,140 @@ static void view_display(int x0)
     }
 }
 
+/* ------------------------------------------------- GLOBAL > OTG / Bluetooth --- */
+static uint32_t cv_link_seen[3], cv_link_ms[3];
+/* Compact instruments with the same pixel primitives as the other GLO pages.
+ * Packet motion is driven by actual transport counters; scanning waves only
+ * mean discovery. No fake notes, no additional canvas or audio work. */
+static void cv_link_peer(int x, int y, int keyboard, uint8_t ink, int lit)
+{
+    int i;
+    if (keyboard) {
+        fb_rbox(x, y + 2, 49, 25, 3, cf_panel(2));
+        fb_rframe(x, y + 2, 49, 25, ink);
+        fb_rect(x + 4, y + 6, 12, 3, C_ACC(2));
+        for (i = 0; i < 7; i++) fb_rect(x + 4 + i * 6, y + 13, 5, 10,
+                lit && i == (int)(cv_link_seen[0] % 7u) ? C_ACC(0) : FL_INK2);
+        for (i = 0; i < 6; i++)
+            if (i != 2) fb_rect(x + 8 + i * 6, y + 13, 3, 5, FL_BG);
+    } else {
+        fb_rbox(x + 4, y, 41, 26, 3, cf_panel(2));
+        fb_rframe(x + 4, y, 41, 26, ink);
+        fb_rect(x + 8, y + 4, 33, 16, FL_BG);
+        for (i = 0; i < 4; i++) {
+            int h = lit ? 3 + (int)((cu.now / 100u + (uint32_t)i * 3u) % 10u) : 4;
+            fb_rect(x + 12 + i * 7, y + 17 - h, 3, h, lit ? C_ACC(1) : FL_INK3);
+        }
+        fb_rect(x, y + 28, 49, 2, FL_INK3);
+    }
+}
+
+static void view_usb(int x0)
+{
+    int y = VIEW_Y, host = cf_usb_host_wanted() != 0u, usb = cf_usb_host_connected() != 0u;
+    uint32_t mode = cf_ble_mode(), events[3] = {cf_usb_host_events(), cf_ble_events_in(), cf_ble_events_out()};
+    int bt = cf_ble_ready(), age[3], i;
+    char line[40], status[40];
+    const char *hint = 0;
+    uint8_t text_ink = FL_INK2;
+    for (i = 0; i < 3; i++) {
+        if (events[i] != cv_link_seen[i]) { cv_link_seen[i] = events[i]; cv_link_ms[i] = cu.now; }
+        age[i] = cv_link_ms[i] ? (int)(cu.now - cv_link_ms[i]) : 600;
+    }
+    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, host ? "OTG IN" : "USB", FL_INK2, 1);
+    fb_text_c(&CF_FONT_MICRO, x0 + 191, y, "BLE MIDI", mode ? C_SEC(1) : FL_INK3, 1);
+    cv_link_peer(x0 + 2, y + 17, host, usb ? C_ACC(1) : FL_INK3, usb && age[0] < 400);
+    cv_link_peer(x0 + 166, y + 17, mode == 2u, bt ? C_SEC(1) : FL_INK3,
+                 bt && (age[1] < 400 || age[2] < 400));
+    /* USB cable: a visible gap until attached; arrow into FM-1 in OTG mode. */
+    fb_hline(x0 + 51, y + 31, 15, FL_INK3);
+    fb_hline(x0 + 73, y + 31, 16, FL_INK3);
+    if (usb) {
+        fb_hline(x0 + 66, y + 31, 7, C_ACC(2));
+        fb_line(x0 + 80, y + 28, x0 + 84, y + 31, C_ACC(1));
+        fb_line(x0 + 80, y + 34, x0 + 84, y + 31, C_ACC(1));
+        if (age[0] < 400) fb_rect(x0 + 52 + age[0] * 31 / 400, y + 29, 4, 4, C_ACC(0));
+    } else {
+        int b = (int)((cu.now / 450u) & 1u);
+        fb_rframe(x0 + 61 + b, y + 28, 6, 7, FL_INK2);
+        fb_rframe(x0 + 72 - b, y + 28, 6, 7, FL_INK2);
+    }
+
+    /* FM-1 in the centre, including its little plant. */
+    fb_rbox(x0 + 90, y + 10, 37, 39, 4, cf_panel(2));
+    fb_rframe(x0 + 90, y + 10, 37, 39, FL_INK2);
+    for (i = 0; i < 3; i++) fb_rbox(x0 + 94, y + 16 + i * 9, 3, 3, 1, FL_INK3);
+    fb_rect(x0 + 101, y + 15, 21, 24, FL_BG);
+    fb_vline(x0 + 112, y + 23, 11, C_ACC(1));
+    fb_line(x0 + 112, y + 27, x0 + 108, y + 23, C_ACC(2));
+    fb_line(x0 + 112, y + 25, x0 + 116, y + 21, C_ACC(1));
+    fb_rect(x0 + 110, y + 19, 5, 3, C_ACC(0));
+    for (i = 0; i < 5; i++) fb_rect(x0 + 94 + i * 6, y + 40, 4, 5, C_ACC(2));
+    fb_text_c(&CF_FONT_MICRO, x0 + 109, y + 1, "FM-1", FL_INK2, 1);
+    /* Radio waves and two separate directions, both carried by one BLE link. */
+    for (i = 0; i < 3; i++) {
+        int x = x0 + 136 + i * 8, h = 3 + i * 3;
+        uint8_t c = bt ? C_SEC(2) : mode && (int)((cu.now / 220u) % 3u) == i ? C_SEC(1) : FL_INK3;
+        fb_line(x, y + 30 - h, x + 3, y + 30, c);
+        fb_line(x + 3, y + 30, x, y + 30 + h, c);
+    }
+    if (bt) {
+        if (age[1] < 400) fb_rect(x0 + 159 - age[1] * 28 / 400, y + 20, 3, 3, C_SEC(0));
+        if (age[2] < 400) fb_rect(x0 + 130 + age[2] * 28 / 400, y + 39, 3, 3, C_SEC(1));
+    }
+    cf_ble_status(status, sizeof status);
+    uint32_t passkey = cf_ble_passkey();
+    if (cf_bt_action == CFBT_FORGET) {
+        kfmt(line, sizeof line, "clears BLE pairing only");
+        hint = "hold [SAVE] 2 seconds";
+        text_ink = FL_C(FL_R_FIRE, 1);
+    } else if (cf_bt_action == CFBT_UNLINK && cf_bt_can_run()) {
+        kfmt(line, sizeof line, "ends the BLE connection"); hint = "hold [SAVE] to unlink";
+    } else if (passkey != CF_BLE_NO_PASSKEY) {
+        kfmt(line, sizeof line, "PAIR ");
+        for (i = 0; i < 6; i++) { line[10 - i] = (char)('0' + passkey % 10u); passkey /= 10u; }
+        line[11] = 0;
+        hint = "enter code on your device";
+    } else if (!mode) {
+        kfmt(line, sizeof line, cf_usb_host_status());
+        hint = host ? "keyboard needs its own power" : "turn BLE to choose a mode";
+    } else if (!cf_ble_running()) {
+        if (cf_bt_status_starts(status, "Waiting to save")) {
+            kfmt(line, sizeof line, "stop play and release keys"); hint = "then power FM-1 off and on";
+        } else if (cf_bt_status_starts(status, "Restart")) {
+            kfmt(line, sizeof line, "BLE is saved"); hint = "power FM-1 off and on";
+        } else {
+            kfmt(line, sizeof line, status); hint = "choose BLE on the FM-1";
+        }
+    } else if (cf_bt_status_is(status, "Connecting") || cf_bt_status_is(status, "Pairing / MIDI setup") ||
+               cf_bt_status_is(status, "Disconnecting")) {
+        kfmt(line, sizeof line, status); hint = "please wait";
+    } else if (bt) {
+        kfmt(line, sizeof line, "connected: MIDI in + out"); hint = "turn ACTION to Unlink";
+    } else if (mode == CF_BLE_VISIBLE) {
+        kfmt(line, sizeof line, status); hint = "connect from your MIDI app";
+    } else if (cf_bt_action == CFBT_SCAN) {
+        kfmt(line, sizeof line, "find nearby MIDI keyboards"); hint = "hold [SAVE] to search";
+    } else if (!cf_bt_status_starts(status, "Choose DEVICE") && !cf_bt_status_starts(status, "Scanning")) {
+        kfmt(line, sizeof line, status);
+        hint = cf_bt_can_run() ? "hold [SAVE] to try again" : "choose DEVICE to reconnect";
+    } else if (!cf_ble_device_count()) {
+        kfmt(line, sizeof line, "looking for MIDI keyboards"); hint = "put keyboard in pairing mode";
+    } else if (cf_ble_selected() >= cf_ble_device_count()) {
+        kfmt(line, sizeof line, "turn DEVICE to choose"); hint = "then hold [SAVE] to connect";
+    } else {
+        cf_ble_device_name(cf_ble_selected(), line, sizeof line);
+        hint = cf_bt_action == CFBT_CONNECT ? "hold [SAVE] to connect" : "turn ACTION to Connect";
+    }
+    fb_text_halo(&CF_FONT_UI, x0 + 108 - fb_text_w(&CF_FONT_UI, line, 1) / 2,
+                 y + 50, line, text_ink, FL_BG, 1);
+    if (cf_bt_hold) {
+        uint32_t elapsed = cu.now - cf_bt_hold, duration = cf_bt_hold_ms();
+        fb_rect(x0 + 8, y + 68, 200, 6, FL_BG1);
+        fb_rect(x0 + 8, y + 68, (int)(elapsed >= duration ? 200u : elapsed * 200u / duration), 6, text_ink);
+    } else draw_chip_text_c(y + 65, hint, text_ink);
+}
+
 /* ----------------------------------------------------- GLOBAL > MIDI --- */
 /* the unit, its USB cable, two lanes out of it: the chord part on its channel, the bass on its own; a note sent runs
  * along its lane. MIDI OUT Off: the lanes dark, cut */

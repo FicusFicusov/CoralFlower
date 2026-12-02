@@ -6,7 +6,7 @@
  * Each synth part has its own NVOICE voices (so MONO / LEGATO / UNISON keep using
  * v[0..]; POLY uses the engine's cap, NPOLY or FM6's 16), but the parts' sounding voices
  * share one budget of VBUDGET units (a voice of an engine capped above NPOLY takes one, any
- * other two: eight of them, as before): a part that starts
+ * other two; a measured CoralFlower chord/drum bundle discounts work that overlaps). A part that starts
  * a voice while the budget is full takes one from any part (voice_victim): the oldest
  * released voice, else the oldest extra UNISON voice, else the quietest drum hit, else the
  * oldest held voice of a POLY part that is not its lowest note. A voice taken from another part fades out
@@ -105,6 +105,7 @@ static struct {
     uint32_t overhead_ticks, main_ticks, worker_ticks, drum_ticks;
     uint16_t main_voices, worker_voices;
     uint8_t invalid, bundle_blocks, plain_blocks;
+    uint8_t observed_blocks, min_voices;
 } vl_parallel[NSND];
 static uint16_t vl_prepare_cost[NSND], vl_kernel_cost[NSND], vl_drum_cost[NSND];
 
@@ -115,14 +116,7 @@ static uint16_t vl_prepare_cost[NSND], vl_kernel_cost[NSND], vl_drum_cost[NSND];
  * than the one the dispatcher will actually choose. */
 static uint32_t vl_split_cost(uint32_t voices, uint32_t kernel, uint32_t drums, int bundle)
 {
-    uint32_t k, first = 0, best = ~0u;
-    uint32_t extra = !bundle ? 0u : cf_c1.unit_ticks ?
-        (cf_c1.drum_estimate + cf_c1.unit_ticks - 1u) / cf_c1.unit_ticks : 2u;
-    for (k = 0; k < voices; k++) {
-        uint32_t main = voices - k, worker = k + extra;
-        uint32_t d = main > worker ? main - worker : worker - main;
-        if (d < best) { best = d; first = k; }
-    }
+    uint32_t first = cf_c1_va_worker(voices, bundle);
     uint32_t main = (voices - first) * kernel, worker = first * kernel + drums;
     return main > worker ? main : worker;
 }
@@ -154,6 +148,22 @@ static uint32_t vl_cap(const track_t *t)
     uint32_t p = (uint32_t)(t - trk), other, k;
     if (p >= NPART)
         return VA_POLY;                                 /* (the tail: what it took along) */
+#if CF_CORE1
+    if (p < 3u && cf_group_valid && cf_group.count[p] && cf_group.cost[p] && cf_c1.last_wall_us) {
+        uint32_t local=0, remote=0, mask=cf_group.mask;
+        for(uint32_t i=0;i<4;i++) {
+            if(mask & (1u<<i)) remote+=cf_group.cost[i]; else local+=cf_group.cost[i];
+        }
+        uint32_t here=(mask & (1u<<p))?remote:local, there=(mask & (1u<<p))?local:remote;
+        uint32_t spare=there>here?there-here:0;
+        uint32_t unit=cf_group.cost[p]/cf_group.count[p];
+        if(unit && cf_c1.last_wall_us < VL_TARGET) {
+            uint32_t slack=(VL_TARGET-cf_c1.last_wall_us)*FM1_TICKS_PER_US/(HALF_FRAMES/CTL);
+            uint32_t cap=cf_group.count[p]+(slack+spare)/unit;
+            return cap<VL_MIN?VL_MIN:cap>VA_POLY?VA_POLY:cap;
+        }
+    }
+#endif
     other = vl_all - vl_us[p] - vl_aside;
 #if CF_NTAIL
     other -= vl_us[NTRK];
@@ -168,6 +178,22 @@ static uint32_t vl_cap(const track_t *t)
     if (cr_dualcore_active() && vl_kernel_cost[p] && vl_mark[p] == vl_mark_of(t)) {
         /* Three and four voices use two kernel layers, five and six use
          * three. Per-voice averaging alone can get stuck at three forever. */
+        /* In the grouped render, bass and layer occupy core 0 while drums run
+         * on core 1. Their time is already included in other. Charge only
+         * the additional critical-path time when projecting chord voices. */
+        if (p == 0u && cf_neighbors.rendered && cf_c1_drum_allowed(CTL)) {
+            uint32_t local = cf_neighbors.local_ticks / FM1_TICKS_PER_US * (HALF_FRAMES / CTL);
+            if (local > other) local = other;
+            uint32_t unit = vl_kernel_cost[p], drums = vl_drum_cost[p];
+            for (k = VA_POLY; k > VL_MIN; k--) {
+                uint32_t all_main = local + k * unit;
+                uint32_t worker = all_main > drums ? (all_main - drums + unit - 1u) / (2u * unit) : 0u;
+                if (worker > k) worker = k;
+                uint32_t a = all_main - worker * unit, b = drums + worker * unit;
+                if (other - local + (a > b ? a : b) + k * vl_prepare_cost[p] <= VL_TARGET) break;
+            }
+            return k;
+        }
         for (k = VA_POLY; k > VL_MIN; k--)
             if (other < VL_TARGET && k * vl_prepare_cost[p] +
                 vl_split_cost(k, vl_kernel_cost[p], vl_drum_cost[p], p == 0u && cf_c1_drum_allowed(CTL)) <= VL_TARGET - other) break;
@@ -202,6 +228,10 @@ static uint32_t trk_vmode(const track_t *t)
 static uint32_t voice_units(const track_t *t)
 {
     const engine_t *e = ENGINES[t->engine];
+#if CF_VLOAD && VA_POLY <= NPOLY
+    /* Every possible dynamic VA cap has the same price in the static pool. */
+    if (e == &ENG_VA) return 2u;
+#endif
     return e->units ? e->units(t) : trk_nvoice(t) > NPOLY ? 1u : 2u;
 }
 
@@ -209,7 +239,7 @@ static uint32_t voice_units(const track_t *t)
  * and part 0's (with parts 2..3, which ChoralRoot leaves silent): each VBUDGET units */
 #if CR_CPU1
 #if CF_CORE1
-#define VB_SAME(a, b) 1                         /* preserve the existing total voice admission budget */
+#define VB_SAME(a, b) 1                         /* one shared pool, including the measured chord/drum split */
 #else
 #define VB_SAME(a, b) (!cr_dualcore_active() || ((a) == 1u) == ((b) == 1u))
 #endif
@@ -301,27 +331,134 @@ static uint32_t voice_victim(const track_t *self, int soft, track_t **pp)
     return best;
 }
 
+#if CF_KICK_TRACE
+static void cfk_release(voice_t *v, uint32_t why, uint32_t detail, uint32_t category, uint32_t phase)
+{
+    if (cfk.voice == v) {
+        uint32_t clock = fm1_ticks();
+        uint32_t level = drum_level(&trk[DRUM_PART0], v), units = voices_busy_of(&trk[DRUM_PART0]);
+        cfk.half_hook += fm1_ticks() - clock;
+        cfk_end(why, detail, level, units, category, phase);
+    }
+}
+#define CK_RELEASE(v, why, detail, cat, ticks) do { if (cfk.voice == (v)) cfk_release(v, why, detail, cat, ticks); } while (0)
+#else
+#define CK_RELEASE(v, why, detail, cat, ticks) ((void)0)
+#endif
 static uint32_t voice_kills;                            /* voices given up (budget, overload): console, hostsim */
 static uint32_t voice_steals;                           /* a part's own sounding voice restarted for a new note */
 static void voice_kill(voice_t *v)                      /* fade out over the next block (env_tick stage 4) */
 {
     v->gate = 0;
     v->stage = 4;
+    CK_RELEASE(v, CK_UNKNOWN, CFK_DETAIL(CK_OTHER, 255u, 255u), 0, 0);
     voice_kills++;
     /* Date the operation itself: an end-of-half delta can cross the capture
      * cutoff (or a one-second summary boundary) and silently omit this kill. */
     CFD_EVENT(CFD_AUDIO, CFD_VOICES, 0, 1, 0);
 }
 
+#if CF_CORE1 && CF_VLOAD
+/* The static pool prices a serial chain. In a successful chord/drum job,
+ * the two cores execute simultaneously. Other parts and FX remain serial.
+ * Probe at most one new allocation above the last measured occupancy, and
+ * keep it only while the actual mix meets the existing wall-time budget. */
+static struct {
+    uint32_t last_bundle, last_half_us, room_us;
+    uint8_t bundled, expanded, measured_units, on_time;
+} voice_pool __attribute__((section(".pool")));
+
+static uint32_t voice_count_part(const track_t *t)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < NVOICE; i++)
+        n += t->v[i].active && t->v[i].stage != 4u;
+    return n;
+}
+
+static int voice_has_room(track_t *t)
+{
+    uint32_t busy = voices_busy_of(t), units = voice_units(t);
+    if (busy + units <= VBUDGET) return 1;
+    if (!voice_pool.bundled || !voice_pool.on_time || !cr_dualcore_active() ||
+        !cf_c1_drum_allowed(CTL) || trk[0].engine != ENGI_VA ||
+        !cf_c1.unit_ticks || !cf_c1.drum_estimate ||
+        (t != &trk[0] && t != &trk[DRUM_PART0]) ||
+        busy > (voice_pool.measured_units > VBUDGET ? voice_pool.measured_units : VBUDGET))
+        return 0;
+    /* Credit current overlap only when the previous complete mix left time
+     * for more work. Charge a new drum the previous entire bundled kit;
+     * its lane may be more expensive than an average hit. The prefix guard
+     * below also covers changing costs and late interrupt entry. */
+    if (vl_mark[0] != vl_mark_of(&trk[0]) ||
+        cf_c1.estimate_mark != ((uint32_t)ENGI_VA | va_cost(&trk[0]) << 8))
+        return 0;
+    uint32_t extra_us = t == &trk[0] ? vl_prepare_cost[0] + vl_kernel_cost[0] : vl_drum_cost[0];
+    if (!extra_us || extra_us >= voice_pool.room_us || extra_us >= VL_TARGET ||
+        !voice_pool.last_half_us || voice_pool.last_half_us >= VL_TARGET - extra_us)
+        return 0;
+    uint32_t chord = voice_count_part(&trk[0]) + (t == &trk[0]);
+    uint32_t drums = voice_count_part(&trk[DRUM_PART0]) + (t == &trk[DRUM_PART0]);
+    if (chord < 2u || !drums) return 0;
+    uint32_t worker = cf_c1_va_worker(chord, 1);
+    uint32_t worker_units = worker * voice_units(&trk[0]) + drums * voice_units(&trk[DRUM_PART0]);
+    uint32_t main_units = (chord - worker) * voice_units(&trk[0]);
+    /* Only simultaneous work is discounted. Serial parts are charged in full
+     * even if the newly requested voice belongs to one of those parts. */
+    uint32_t overlap = main_units < worker_units ? main_units : worker_units;
+    if (busy + units - overlap > VBUDGET) return 0;
+    voice_pool.expanded = 1;
+    return 1;
+}
+
+static void voice_budget_before_block(uint32_t elapsed, uint32_t done, uint32_t ticks_per_us)
+{
+    uint32_t remaining = cf_c1.last_wall_us * (HALF_FRAMES - done) / HALF_FRAMES;
+    uint32_t finish = elapsed / ticks_per_us + remaining;
+    voice_pool.room_us = finish < VL_TARGET ? VL_TARGET - finish : 0u;
+}
+
+static void voice_budget_after_block(uint32_t elapsed, uint32_t frames, uint32_t ticks_per_us)
+{
+    voice_pool.bundled = cf_c1.bundle_total != voice_pool.last_bundle;
+    voice_pool.last_bundle = cf_c1.bundle_total;
+    voice_pool.on_time = elapsed < VL_TARGET * ticks_per_us * frames / HALF_FRAMES;
+    if (!voice_pool.expanded) return;
+    uint32_t busy = voices_busy_of(&trk[DRUM_PART0]);
+    if (!voice_pool.on_time || !voice_pool.bundled || !cr_dualcore_active()) {
+        while (busy > VBUDGET) {
+            track_t *owner = 0;
+            uint32_t slot = voice_victim(&trk[DRUM_PART0], 0, &owner);
+            if (slot == NVOICE) break;
+            CK_RELEASE(&owner->v[slot], CK_BUDGET, CFK_DETAIL(CK_REPAY, DRUM_PART0, 255u), 0, elapsed);
+            voice_kill(&owner->v[slot]);
+            busy -= voice_units(owner);
+        }
+    }
+    voice_pool.expanded = busy > VBUDGET;
+    voice_pool.measured_units = voice_pool.expanded ? (uint8_t)busy : 0u;
+}
+#define VOICE_BUDGET_AFTER_BLOCK 1
+#else
+#define voice_has_room(t) (voices_busy_of(t) + voice_units(t) <= VBUDGET)
+#endif
+
 /* the budget is full: free room for a voice of part t. 0 = nothing to take (soft) */
+#if CF_CORE1 && CF_VLOAD
+static int fm6_tail_under_pressure(track_t *t)
+{
+    return !voice_has_room(t) || cf_c1.last_wall_us >= VL_HALF_US;
+}
+#endif
 static int voice_room(track_t *t, int soft)
 {
-    while (voices_busy_of(t) + voice_units(t) > VBUDGET) {
+    while (!voice_has_room(t)) {
         track_t *vp = 0;
         uint32_t k = voice_victim(t, soft, &vp);
         if (k == NVOICE)
             return !soft;                               /* hard: over the budget (cannot happen: each of the
                                                          * NPART parts protects one voice at most) */
+        CK_RELEASE(&vp->v[k], CK_BUDGET, CFK_DETAIL(CK_ROOM, (uint32_t)(t - trk), 255u), 0, 0);
         voice_kill(&vp->v[k]);
     }
     return 1;
@@ -436,6 +573,10 @@ static void vl_parallel_part(const track_t *t, uint32_t ticks, uint32_t main_tic
     /* A single voice has no dispatch cost and no measured worker throughput.
      * Keep prior split measurements; never learn a cheaper split from it. */
     if (!main_voices || (!worker_voices && !bundles)) return;
+    uint32_t rendered = main_voices + worker_voices;
+    if (!vl_parallel[p].observed_blocks || rendered < vl_parallel[p].min_voices)
+        vl_parallel[p].min_voices = (uint8_t)rendered;
+    vl_parallel[p].observed_blocks++;
     vl_parallel[p].overhead_ticks += ticks - main_ticks - wait_ticks;
     vl_parallel[p].main_ticks += main_ticks;
     vl_parallel[p].worker_ticks += worker_ticks;
@@ -539,9 +680,22 @@ static void vl_half(uint32_t us, uint32_t ticks_per_us)
             if (!v->gate && (!old || v->age < old->age))
                 old = v;
         }
+#if CF_CORE1
+        /* A forecast is needed before adding a voice. This many existing
+         * voices have already rendered every block within the wall budget. */
+        int measured = vl_parallel[p].observed_blocks == HALF_FRAMES / CTL &&
+            n <= vl_parallel[p].min_voices && cf_c1.last_wall_us && cf_c1.last_wall_us < VL_TARGET;
+#ifdef VOICE_BUDGET_AFTER_BLOCK
+        measured = measured && voice_pool.last_half_us < VL_TARGET;
+#endif
+        if (measured) continue;
+#endif
         if (old && n > vl_cap(t))
             voice_kill(old);
     }
+#if CF_CORE1
+    for (p = 0; p < NSND; p++) vl_parallel[p].observed_blocks = 0;
+#endif
 }
 
 /* the held voice a fifth above the chord's lowest note (its fifth), not fading; NVOICE: none. The lowest of the held
@@ -665,16 +819,18 @@ static voice_t *voice_alloc(track_t *t, uint32_t note, uint32_t vel)
         used += t->v[i].active;
     }
     if (used >= limit) nfree = 0;
-    while (nfree && voices_busy_of(t) + voice_units(t) > VBUDGET) {
+    while (nfree && !voice_has_room(t)) {
         track_t *vp = 0;
         uint32_t k = voice_victim(t, 0, &vp);
         if (k < np && vp == t && (!voice_fade_steal || !t->v[k].env_out)) {
+            CK_RELEASE(&t->v[k], CK_BUDGET, CFK_DETAIL(CK_ALLOC, (uint32_t)(t-trk), note), 0, 0);
             voice_steals++;
             CFD_EVENT(CFD_AUDIO, CFD_VOICES, 0, 0, 1);
             return &t->v[k];                            /* our own: restart it in place (no click) */
         }
         if (k >= NVOICE)
             break;
+        CK_RELEASE(&vp->v[k], CK_BUDGET, CFK_DETAIL(CK_ALLOC, (uint32_t)(t - trk), note), 0, 0);
         voice_kill(&vp->v[k]);
     }
     if (voice_tight)                                     /* (tight: a released voice first, the steal below) */
@@ -724,8 +880,10 @@ steal:
     CFD_EVENT(CFD_AUDIO, CFD_VOICES, 0, 0, 1);
     if (voice_fade_steal && !(best < np && !t->v[best].env_out) && vsq_push(t, note, vel, used)) {   /* fade it, the note
                                                          * next block (vsq); one not rendered yet (silent): in place */
-        if (best < np)
+        if (best < np) {
+            CK_RELEASE(&t->v[best], CK_REPLACED, CFK_DETAIL(CK_STEAL, (uint32_t)(t - trk), note), 0, 0);
             voice_kill(&t->v[best]);
+        }
         return 0;
     }
     return voice_reuse(t, &t->v[best == np ? 0 : best]);
@@ -856,11 +1014,21 @@ static void mono_remove(track_t *t, uint32_t note)
 static void trk_note_on(track_t *t, uint32_t note, uint32_t vel)
 {
     uint32_t any = 0, i, mode = trk_vmode(t);
-    if (t->p[P_MUTE])
+    if (t->p[P_MUTE]) {
+#if CF_KICK_TRACE
+        if (cfk.state == 1u && t == &trk[DRUM_PART0] && note == cfk.target)
+            cfk_new(0, 255, CK_REFUSED, CFK_DETAIL(CK_MUTED, DRUM_PART0, note));
+#endif
         return;
+    }
     if (t->xf_on || t->eng_req != t->engine) {          /* engine switch under way: after the fade */
         for (i = 0; i < t->xp_n && t->xp_note[i] != note; i++)
             ;
+#if CF_KICK_TRACE
+        if (i == TRK_XPN && t == &trk[DRUM_PART0] && cfk.state == 1u &&
+            t->xp_note[TRK_XPN - 1u] == cfk.target && note != cfk.target)
+            cfk_cancel();
+#endif
         if (i == t->xp_n && t->xp_n < TRK_XPN)
             t->xp_n++;
         i = i < t->xp_n ? i : t->xp_n - 1u;             /* (full: the last one is replaced) */
@@ -912,6 +1080,9 @@ static void trk_note_off(track_t *t, uint32_t note)
             t->xp_vel[k++] = t->xp_vel[i];
         }
     t->xp_n = (uint8_t)k;
+#if CF_KICK_TRACE
+    if (t == &trk[DRUM_PART0] && cfk.state == 1u && note == cfk.target) cfk_cancel();
+#endif
     vsq_drop(t, note);                                 /* waiting for a stolen voice's fade: forget it */
     mono_remove(t, note);                              /* a mode change must not retain a released key */
     if (mode != V_POLY) {
@@ -1005,6 +1176,9 @@ static void trk_all_off(track_t *t)
     t->nmono = 0;
     t->mono_note = 0;
     t->xp_n = 0;
+#if CF_KICK_TRACE
+    if (t == &trk[DRUM_PART0] && cfk.state == 1u) cfk_cancel();
+#endif
     vsq_drop(t, 128u);
 }
 
@@ -1032,6 +1206,7 @@ static void engine_block(track_t *t)
         }
         for (i = 0; i < NVOICE; i++) {                  /* faded to 0: gone */
             voice_t *v = &t->v[i];
+            CK_RELEASE(v, CK_STOP, CFK_DETAIL(CK_PATCH, (uint32_t)(t - trk), 255u), 0, 0);
             v->active = v->gate = 0;
             v->stage = 0;
             v->env = v->env_out = 0;
@@ -1136,8 +1311,8 @@ static uint8_t part_side_on;
 /* side / side_on: the part's stereo side (part_side, or core 1's own: fx.c); lfo_pre: 0 = tick the LFO here, else the
  * caller ticked it (before the hand-off to core 1, so the shared generator's draws keep one core's order: cr_cpu1.h)
  * and this is the value it had before, the one the block renders with */
-static uint32_t track_render_x(track_t *t, int32_t *out, int32_t *side, uint8_t *side_on, uint32_t n,
-                               const int32_t *lfo_pre)
+static uint32_t track_render_block(track_t *t, int32_t *out, int32_t *side, uint8_t *side_on, uint32_t n,
+                                   const int32_t *lfo_pre, int engine_prepared)
 {
     const engine_t *e = ENGINES[t->engine];
     const int16_t *p = t->p;
@@ -1157,7 +1332,7 @@ static uint32_t track_render_x(track_t *t, int32_t *out, int32_t *side, uint8_t 
     bend = midi_bend_q8[ti];
     uint32_t nr = 0, fade = t->xf_on && t->xf;
 #if CF_CORE1
-    int parallel = cr_dualcore_active() && (e == &ENG_FM6 || e == &ENG_VA);
+    int parallel = !cf_c1.inflight && !cr_c1_split && cr_dualcore_active() && (e == &ENG_FM6 || e == &ENG_VA);
     if (parallel) { cf_c1.t = t; cf_c1.count = 0; cf_c1.frames = n; }
 #endif
     int16_t pe_new[8];
@@ -1174,7 +1349,7 @@ static uint32_t track_render_x(track_t *t, int32_t *out, int32_t *side, uint8_t 
         }
     if (!lfo_pre)
         track_lfo_tick(t);
-    if (e->block)                                       /* the engine's per-part work (WHEEL: bars, rotor) */
+    if (!engine_prepared && e->block)                   /* the engine's per-part work (WHEEL: bars, rotor) */
         e->block(t);
     for (i = 0; i < NVOICE; i++) {
         voice_t *v = &t->v[i];
@@ -1276,6 +1451,11 @@ static uint32_t track_render_x(track_t *t, int32_t *out, int32_t *side, uint8_t 
         t->xf--;
     }
     return nr;
+}
+static uint32_t track_render_x(track_t *t, int32_t *out, int32_t *side, uint8_t *side_on, uint32_t n,
+                               const int32_t *lfo_pre)
+{
+    return track_render_block(t, out, side, side_on, n, lfo_pre, 0);
 }
 static uint32_t track_render(track_t *t, int32_t *out, uint32_t n)
 {

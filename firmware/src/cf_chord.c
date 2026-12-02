@@ -8,10 +8,12 @@ int cf_key_is_upper(int key) { return key >= 0 && key < CF_NKEYS && IS_UPPER_PC[
 
 static int cfc_upper_index(int key)
 {
-    int k, n = 0;
-    for (k = 0; k < key; k++)
-        n += cf_key_is_upper(k);
-    return n;
+    /* Number of upper keys before each key on the physical keyboard, including
+     * the sentinel after the last G. Input outside the keyboard saturates. */
+    static const uint8_t upper_before[CF_NKEYS + 1] = {
+        0,0,1,1,2,2,3,3,3,4,4,5, 5,5,6,6,7,7,8,8,8,9,9,10, 10,10,11,11
+    };
+    return upper_before[key < 0 ? 0 : key > CF_NKEYS ? CF_NKEYS : key];
 }
 static int cfc_lower_index(int key) { return key - cfc_upper_index(key); }
 

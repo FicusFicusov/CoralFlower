@@ -57,9 +57,11 @@ int main(int argc, char **argv) {
     CHECK(budget_part==t&&budget_slot==(unsigned)(quiet-t->v),"shared budget also chooses the genuinely quiet tail");
     unsigned gates=0;for(unsigned i=0;i<NVOICE;i++)gates+=trk[CF_PART_CHORD].v[i].active&&trk[CF_PART_CHORD].v[i].gate;
     CHECK(gates>=3,"held chord supplies a real competing melodic part");
-    shed_over=shed_req=0;shed_check(SHED_TICKS+1,0,0);
-    CHECK(!shed_req,"one overloaded half does not request removal");
-    shed_check(SHED_TICKS+1,0,0);CHECK(shed_req,"two overloaded halves still request removal");
+    shed_req=0;shed_credit=SHED_CREDIT_MAX;
+    shed_check(SHED_TICKS+1u,0,0);
+    CHECK(!shed_req,"available reserve covers a short peak");
+    for(unsigned i=0;i<64 && !shed_req;i++)shed_check(SHED_TICKS+1u,0,0);
+    CHECK(shed_req==SHED_RESERVE,"sustained overload still requests a voice release");
     shed_voice();
     CHECK(quiet->stage==4&&clap->active&&clap->stage!=4,"protection actually fades the quiet tail, not the clap attack");
     unsigned after=0;for(unsigned i=0;i<NVOICE;i++)after+=trk[CF_PART_CHORD].v[i].active&&trk[CF_PART_CHORD].v[i].gate;

@@ -24,6 +24,13 @@
  * in SAFE MODE (usb_cdc_on, decided at usb_start), the recording otherwise.
  * The update loader leaves both off: MIDI only. */
 #include "../hal/fm1_usb.h"   /* registers; relative, so the loader and the host tests find it too */
+#ifndef CR_USB_HOST
+#define CR_USB_HOST 0                                   /* CoralFlower opts in; other units stay Device only */
+#endif
+#ifdef FELUCCA_LOADER
+#undef CR_USB_HOST
+#define CR_USB_HOST 0                                   /* rescue/update never becomes a host */
+#endif
 #ifndef FELUCCA_CDC
 #define FELUCCA_CDC 0
 #endif
@@ -111,12 +118,20 @@ static volatile uint8_t sx_watch;
 #define MQ 64u
 static uint32_t midi_in_q[MQ], midi_out_q[MQ];
 static uint32_t midi_in_ms[MQ];
-static uint8_t midi_in_source[MQ];                    /* 1 USB, 2 TRS */
+static uint8_t midi_in_source[MQ];                    /* 1 USB, 2 TRS, 3 Bluetooth */
 static volatile uint32_t fm1_ms;                    /* also declared by core.h; parser-only host tests */
 static volatile uint32_t mi_w, mi_r, mo_w, mo_r;
 static volatile uint8_t midi_in_overflow;               /* audio ISR discards a broken stream and releases notes */
+#ifndef FELUCCA_LOADER
+static volatile uint8_t usb_midi_lost;                  /* audio ISR releases external notes on host session loss */
+static volatile uint8_t ble_midi_lost;                  /* Bluetooth loss releases only that source */
+#endif
 
+#ifdef FELUCCA_LOADER
 static int midi_enqueue(uint32_t pkt, uint32_t source)
+#else
+static int midi_enqueue_at(uint32_t pkt, uint32_t source, uint32_t ms)
+#endif
 {
     uint32_t at = mi_w % MQ;
     if (midi_in_overflow)
@@ -126,15 +141,29 @@ static int midi_enqueue(uint32_t pkt, uint32_t source)
         return 0;
     }
     midi_in_q[at] = pkt;
+#ifdef FELUCCA_LOADER
     midi_in_ms[at] = fm1_ms;
+#else
+    midi_in_ms[at] = ms;
+#endif
     midi_in_source[at] = (uint8_t)source;
     RING_PUBLISH();
     mi_w++;
     return 1;
 }
 
+#ifndef FELUCCA_LOADER
+static int midi_enqueue(uint32_t pkt, uint32_t source)
+{
+    return midi_enqueue_at(pkt, source, fm1_ms);
+}
+#endif
+
 static void midi_out_event(uint32_t pkt)            /* from the audio ISR */
 {
+#if CF_BLE
+    cf_ble_emit(pkt);                             /* independent of the USB cable and its port role */
+#endif
     if (usb.config && mo_w - mo_r < MQ) {
         midi_out_q[mo_w % MQ] = pkt;
         RING_PUBLISH();
@@ -1054,9 +1083,17 @@ static USB_COLD void usb_bus_reset(void)
     sie_wr(S_INTRRX1E, 0);
 }
 
+#include "usb_host.c"                                   /* receive-only MIDI Host; main owns discovery, TIMER5 input */
+
 static USB_OUTLINE void usb_poll(void)                  /* TIMER5 ISR, 2 kHz */
 {
     uint32_t iu, it, ir;
+#if CR_USB_HOST
+    if (uh.run) {
+        uh_poll();
+        return;
+    }
+#endif
     if (!usb.up)
         return;
     if (fm1_usb_sof_take()) {                           /* SOF pending: NOT a reliable "host is there" */
@@ -1153,6 +1190,10 @@ static void usb_start(void)                             /* boot, or main-loop re
  * later still enumerates. */
 static void usb_retry(uint32_t now_ms)
 {
+#if CR_USB_HOST
+    if (uh.on || uh.want)
+        return;                                        /* even before role handoff, do not start the device driver */
+#endif
 #ifdef FELUCCA_LOADER
     static uint32_t t;
     if (usb.up || usb.detached || now_ms - t < 1000u)
@@ -1171,6 +1212,13 @@ static void usb_detach(void)
 {
     usb.detached = 1;
     usb.up = 0;
+#if CR_USB_HOST
+    uh_session_end();
+    if (uh.on)
+        uh_host_down();
+    uh.on = uh.want = 0;
+#endif
+    RING_PUBLISH();
 #if FELUCCA_UAC
     ua_hw_stop();
     usb.config = 0;
@@ -1184,6 +1232,10 @@ static void usb_detach(void)
  * configuration afresh. usb.up = 0 first: TIMER5 (usb_poll, ua_service) leaves the SIE to this context. */
 static void usb_replug(uint32_t now_ms)
 {
+#if CR_USB_HOST
+    if (uh.on || uh.want)
+        return;                                        /* device preferences cannot disturb host enumeration/DMA */
+#endif
     if (usb.detached)
         return;
     usb.up = 0;
@@ -1226,6 +1278,10 @@ static void ua_off_set(uint32_t bit, int on, uint32_t now_ms)
 
 static int ua_off_apply(uint32_t now_ms)
 {
+#if CR_USB_HOST
+    if (uh.on || uh.want)
+        return 0;                                      /* apply device preferences only after Host Off */
+#endif
     if (ua_off_want == ua_off || now_ms - ua_off_ms < 600u)
         return 0;
 #ifndef FELUCCA_LOADER

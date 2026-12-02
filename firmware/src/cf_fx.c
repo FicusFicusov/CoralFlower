@@ -349,12 +349,12 @@ static const uint16_t CV_L[V_N] = {CV_PRE, CV_DS(142), CV_DS(107), CV_DS(379), C
 #define CV_TOTAL (CV_PRE + CV_DS(142) + CV_DS(107) + CV_DS(379) + CV_DS(277) + CV_DS(672) + CV_DS(4453) + \
                   CV_DS(1800) + CV_DS(3720) + CV_DS(908) + CV_DS(4217) + CV_DS(2656) + CV_DS(3163) + 2 * V_N + \
                   2 * (CV_EXC + 2))           /* (cv_init: 2 more a line, the swing's room on the two that swing) */
-/* the output taps: line, the paper's position, sign (left, then right) */
-static const struct { uint8_t line; uint16_t pos; int8_t sign; } CV_TAP[14] = {
-    {V_D1R, 266, 1}, {V_D1R, 2974, 1}, {V_AP2R, 1913, -1}, {V_D2R, 1996, 1}, {V_D1L, 1990, -1}, {V_AP2L, 187, -1},
-    {V_D2L, 1066, -1},
-    {V_D1L, 353, 1}, {V_D1L, 3627, 1}, {V_AP2L, 1228, -1}, {V_D2L, 2673, 1}, {V_D1R, 2111, -1}, {V_AP2R, 335, -1},
-    {V_D2R, 121, -1}};
+/* Seven output taps per side, left then right; cv_output_taps supplies the shared signs. */
+static const struct { uint8_t line; uint16_t pos; } CV_TAP[14] = {
+    {V_D1R, 266}, {V_D1R, 2974}, {V_AP2R, 1913}, {V_D2R, 1996}, {V_D1L, 1990}, {V_AP2L, 187},
+    {V_D2L, 1066},
+    {V_D1L, 353}, {V_D1L, 3627}, {V_AP2L, 1228}, {V_D2L, 2673}, {V_D1R, 2111}, {V_AP2R, 335},
+    {V_D2R, 121}};
 /* the types: size (Q15 of the paper's), pre-delay (samples), the tank's damping (one-pole k, Q15). The owner found the
  * first tuning muddy (its tail was 94 % between 200 and 500 Hz, nothing above 1 kHz, 3.7 s at DECAY 45): now the
  * damping is light (the 8 kHz input cut does the rest), the input gets a little presence above 1 kHz, a low cut inside
@@ -413,87 +413,236 @@ static void cv_coefs(uint32_t type, uint32_t decay)
     cv.dec = CV_DEC[type][decay > 100u ? 100u : decay];
 }
 
-XF_AI int32_t cv_tap(uint32_t line, uint32_t k)  /* the value written k samples ago, k >= 1 */
+/* Limit one contiguous run to the earliest wrap of any line it touches. */
+static uint16_t cv_span(uint32_t line, int32_t delay, uint32_t *count)
 {
-    int32_t j = (int32_t)cv.w[line] - (int32_t)k;
-    return cv_buf[cv.base[line] + (uint32_t)(j < 0 ? j + cv.n[line] : j)];
+    uint32_t size = cv.n[line];
+    int32_t pos = (int32_t)cv.w[line] - delay;
+    if (pos < 0) pos += (int32_t)size;
+    uint32_t available = size - (uint32_t)pos;
+    if (*count > available) *count = available;
+    return (uint16_t)(cv.base[line] + pos);
 }
-XF_AI void cv_push(uint32_t line, int32_t v)
+
+XF_AI void cv_store(int16_t *dest, int32_t value)
 {
-    cv_buf[cv.base[line] + cv.w[line]] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-    if (++cv.w[line] >= cv.n[line])
-        cv.w[line] = 0;
+    *dest = (int16_t)clamp(value, -32768, 32767);
 }
-XF_AI int32_t cv_ap(uint32_t line, int32_t x, int32_t g)   /* an all-pass of the line's length: out z + g v, v x - g z */
+
+XF_AI int32_t cv_allpass(int16_t *dest, int32_t delayed, int32_t input, int32_t gain)
 {
-    int32_t z = cv_tap(line, cv.len[line]), v = x - ((g * z) >> 15);
-    cv_push(line, v);
-    return z + ((g * v) >> 15);
+    int32_t value = input - ((gain * delayed) >> 15);
+    cv_store(dest, value);
+    return delayed + ((gain * value) >> 15);
 }
-XF_AI int32_t cv_ap_mod(uint32_t line, int32_t x, int32_t g, int32_t off_q8)   /* .. its length swinging (Q8) */
+
+XF_AI int32_t cv_interp(int32_t a, int32_t b, int32_t q8)
 {
-    int32_t q = ((int32_t)cv.len[line] << 8) + off_q8, k = q >> 8, f = q & 255;
-    int32_t z0 = cv_tap(line, (uint32_t)k), z = z0 + (((cv_tap(line, (uint32_t)k + 1u) - z0) * f) >> 8);
-    int32_t v = x - ((g * z) >> 15);
-    cv_push(line, v);
-    return z + ((g * v) >> 15);
+    return a + (((b - a) * (q8 & 255)) >> 8);
+}
+
+/* The output taps read the tank; they never feed it. Read each line in at
+ * most two contiguous runs, before the tank advances. Even the nearest tap
+ * (D2R, 121 at the paper's rate) in the smallest room is 37 samples back.
+ * The first read is relative to the write index *after* that sample. */
+_Static_assert(((CV_DS(121) * 13800u) >> 15) > CTL / 2u, "plate taps predate the block");
+static void cv_output_taps(int32_t *out, uint32_t first, uint32_t n)
+{
+    /* Both channels have the same seven signs. Read consecutive frames
+     * across the taps until the first ring wraps, writing each sum once. */
+    for (uint32_t done = 0; done < n;) {
+        uint16_t tap[7];
+        uint32_t count = n - done;
+        for (uint32_t j = 0; j < 7; j++) {
+            uint32_t t = first + j;
+            tap[j] = cv_span(CV_TAP[t].line, (int32_t)cv.tap[t] - 1 - (int32_t)done, &count);
+        }
+        for (uint32_t i = 0; i < count; i++) {
+            const int16_t *buf = cv_buf + i;
+            out[done + i] = 5 * (buf[tap[0]] + buf[tap[1]] - buf[tap[2]] + buf[tap[3]]
+                                 - buf[tap[4]] - buf[tap[5]] - buf[tap[6]]);
+        }
+        done += count;
+    }
 }
 
 /* a half-rate block of the mono send -> the stereo wet (half rate). dec: the tank's decay for this block */
-static void cv_run(const int32_t *in, int32_t *ol, int32_t *orr, uint32_t nh, int32_t dec)
+static void cv_advance(const int32_t *in, uint32_t nh, int32_t dec)
 {
-    uint32_t j, t;
+    uint32_t j;
     int32_t sl, sc, any = 0;
+
     cv.ph += 2600000u * nh;                       /* the swing: ~0.4 Hz at 22.05 kHz, once a block */
     sl = (osc_sine(cv.ph) * CV_EXC) >> 7;         /* (Q8 samples) */
     sc = (osc_sine(cv.ph + 0x40000000u) * CV_EXC) >> 7;
-    for (j = 0; j < nh; j++) {
-        int32_t x = in[j] >> 2, a, b, fb_l, fb_r, o;
-        any |= x;
-        cv_push(V_PRE, x);
-        x = cv.pre ? cv_tap(V_PRE, (uint32_t)cv.pre) : x;
-        cv.hp[0] += ((x - cv.hp[0]) * 1815) >> 15;                /* the low cut: 200 Hz, two poles */
-        x -= cv.hp[0];
-        cv.hp[1] += ((x - cv.hp[1]) * 1815) >> 15;
-        x -= cv.hp[1];
-        cv.ls += ((x - cv.ls) * 3526) >> 15;                      /* the low mids under ~400 Hz, -4 dB: the mud */
-        x -= (cv.ls * 12124) >> 15;
-        cv.pr += ((x - cv.pr) * 8125) >> 15;                      /* presence: what is above ~1 kHz, +4 dB */
-        x += ((x - cv.pr) * 19661) >> 15;
-        cv.lp[0] += ((x - cv.lp[0]) * 29415) >> 15;               /* the high cut: 8 kHz, two poles */
-        cv.lp[1] += ((cv.lp[0] - cv.lp[1]) * 29415) >> 15;
-        x = cv_ap(V_IN1, cv.lp[1], 24576);                        /* the input diffusers: 0.75, 0.75, 0.625, 0.625 */
-        x = cv_ap(V_IN2, x, 24576);
-        x = cv_ap(V_IN3, x, 20480);
-        x = cv_ap(V_IN4, x, 20480);
-        fb_l = cv_tap(V_D2R, cv.len[V_D2R]);                      /* the tank: each half fed by the other's end */
-        fb_r = cv_tap(V_D2L, cv.len[V_D2L]);
-        a = cv_ap_mod(V_APL, x + ((fb_l * dec) >> 15), -22938, sl);
-        cv_push(V_D1L, a);
-        b = cv_tap(V_D1L, cv.len[V_D1L]);
-        cv.dmp[0] += ((b - cv.dmp[0]) * cv.damp_k) >> 15;
-        cv.tlc[0] += ((cv.dmp[0] - cv.tlc[0]) * 2685) >> 15;     /* the tank's low cut, 300 Hz: low mids die first */
-        cv_push(V_D2L, cv_ap(V_AP2L, ((cv.dmp[0] - cv.tlc[0]) * dec) >> 15, 16384));
-        a = cv_ap_mod(V_APR, x + ((fb_r * dec) >> 15), -22938, sc);
-        cv_push(V_D1R, a);
-        b = cv_tap(V_D1R, cv.len[V_D1R]);
-        cv.dmp[1] += ((b - cv.dmp[1]) * cv.damp_k) >> 15;
-        cv.tlc[1] += ((cv.dmp[1] - cv.tlc[1]) * 2685) >> 15;
-        cv_push(V_D2R, cv_ap(V_AP2R, ((cv.dmp[1] - cv.tlc[1]) * dec) >> 15, 16384));
-        for (t = 0, o = 0; t < 7u; t++)
-            o += CV_TAP[t].sign * cv_tap(CV_TAP[t].line, cv.tap[t]);
-        ol[j] = o * 5;                                            /* 0.6 x 7 taps, x 4 back from the quarter, x 2 */
-        for (t = 7, o = 0; t < 14u; t++)
-            o += CV_TAP[t].sign * cv_tap(CV_TAP[t].line, cv.tap[t]);
-        orr[j] = o * 5;
+    for (uint32_t done = 0; done < nh;) {
+        /* A read or write that reaches the end of its own line starts a new
+         * run. Within a run every index advances by exactly one per sample. */
+        uint16_t rd[V_N], wr[V_N], adjacent[2];
+        uint32_t count = nh - done;
+        for (uint32_t line = 0; line < V_N; line++) {
+            int32_t delay = cv.len[line];
+            if (line == V_APL || line == V_APR) {
+                delay += (line == V_APL ? sl : sc) >> 8;
+                adjacent[line == V_APR] = cv_span(line, delay + 1, &count);
+            } else if (line == V_PRE || line == V_D1L || line == V_D1R) {
+                delay--;  /* these taps follow the write within the same sample */
+            }
+            wr[line] = cv_span(line, 0, &count);
+            rd[line] = cv_span(line, delay, &count);
+        }
+        for (j = 0; j < count; j++) {
+            int16_t *buf = cv_buf + j;
+            int32_t x = in[done + j] >> 2, a, b, fb_l, fb_r;
+            any |= x;
+            cv_store(buf + wr[V_PRE], x);
+            x = cv.pre ? buf[rd[V_PRE]] : x;
+            cv.hp[0] += ((x - cv.hp[0]) * 1815) >> 15;                /* the low cut: 200 Hz, two poles */
+            x -= cv.hp[0];
+            cv.hp[1] += ((x - cv.hp[1]) * 1815) >> 15;
+            x -= cv.hp[1];
+            cv.ls += ((x - cv.ls) * 3526) >> 15;                      /* the low mids under ~400 Hz, -4 dB: the mud */
+            x -= (cv.ls * 12124) >> 15;
+            cv.pr += ((x - cv.pr) * 8125) >> 15;                      /* presence: what is above ~1 kHz, +4 dB */
+            x += ((x - cv.pr) * 19661) >> 15;
+            cv.lp[0] += ((x - cv.lp[0]) * 29415) >> 15;               /* the high cut: 8 kHz, two poles */
+            cv.lp[1] += ((cv.lp[0] - cv.lp[1]) * 29415) >> 15;
+            x = cv_allpass(buf + wr[V_IN1], buf[rd[V_IN1]], cv.lp[1], 24576);                        /* the input diffusers: 0.75, 0.75, 0.625, 0.625 */
+            x = cv_allpass(buf + wr[V_IN2], buf[rd[V_IN2]], x, 24576);
+            x = cv_allpass(buf + wr[V_IN3], buf[rd[V_IN3]], x, 20480);
+            x = cv_allpass(buf + wr[V_IN4], buf[rd[V_IN4]], x, 20480);
+            fb_l = buf[rd[V_D2R]];                      /* the tank: each half fed by the other's end */
+            fb_r = buf[rd[V_D2L]];
+            a = cv_allpass(buf + wr[V_APL], cv_interp(buf[rd[V_APL]], buf[adjacent[0]], sl),
+                           x + ((fb_l * dec) >> 15), -22938);
+            cv_store(buf + wr[V_D1L], a);
+            b = buf[rd[V_D1L]];
+            cv.dmp[0] += ((b - cv.dmp[0]) * cv.damp_k) >> 15;
+            cv.tlc[0] += ((cv.dmp[0] - cv.tlc[0]) * 2685) >> 15;     /* the tank's low cut, 300 Hz: low mids die first */
+            cv_store(buf + wr[V_D2L], cv_allpass(buf + wr[V_AP2L], buf[rd[V_AP2L]],
+                     ((cv.dmp[0] - cv.tlc[0]) * dec) >> 15, 16384));
+            a = cv_allpass(buf + wr[V_APR], cv_interp(buf[rd[V_APR]], buf[adjacent[1]], sc),
+                           x + ((fb_r * dec) >> 15), -22938);
+            cv_store(buf + wr[V_D1R], a);
+            b = buf[rd[V_D1R]];
+            cv.dmp[1] += ((b - cv.dmp[1]) * cv.damp_k) >> 15;
+            cv.tlc[1] += ((cv.dmp[1] - cv.tlc[1]) * 2685) >> 15;
+            cv_store(buf + wr[V_D2R], cv_allpass(buf + wr[V_AP2R], buf[rd[V_AP2R]],
+                     ((cv.dmp[1] - cv.tlc[1]) * dec) >> 15, 16384));
+        }
+        for (uint32_t line = 0; line < V_N; line++) {
+            uint32_t next = cv.w[line] + count;
+            cv.w[line] = next == cv.n[line] ? 0 : (uint16_t)next;
+        }
+        done += count;
     }
     cv.idle = any ? 0u : cv.idle + nh;
+}
+
+/* Only these nh cells of each ring may be overwritten in one block.
+ * Until the checkpoint is published the worker only reads the live tank.
+ * After a fault, hold the worker, roll back any writes and advance once. */
+#if CF_CORE1 && CF_VLOAD
+_Static_assert(sizeof cv <= sizeof cf_part_mix.reverb.before, "reverb state fits the dry mid buffer");
+_Static_assert(V_N * (CTL / 2u) <= sizeof cf_part_mix.reverb_cells / sizeof(int16_t),
+               "reverb ring snapshot fits the dry side buffer");
+static struct { uint8_t pending, can_defer; volatile uint8_t saved; } cv_job __attribute__((section(".pool")));
+
+static void cv_ring_copy(uint32_t n, int restore)
+{
+    for (uint32_t line = 0; line < V_N; line++) {
+        uint32_t pos = cv.w[line], at = 0;
+        while (at < n) {
+            uint32_t count = cv.n[line] - pos;
+            if (count > n - at) count = n - at;
+            int16_t *ring = cv_buf + cv.base[line] + pos;
+            int16_t *saved = cf_part_mix.reverb_cells + line * (CTL / 2u) + at;
+            int16_t *out = restore ? ring : saved;
+            const int16_t *in = restore ? saved : ring;
+            for (uint32_t i = 0; i < count; i++) out[i] = in[i];
+            at += count;
+            pos = 0;
+        }
+    }
+}
+
+static inline void cv_job_barrier(void)
+{
+#ifdef FM1_HAVE_CPU1
+    fm1_c1_memory_barrier();
+#else
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+static void cv_checkpoint(uint32_t n)
+{
+    memcpy(cf_part_mix.reverb.before, &cv, sizeof cv);
+    cv_ring_copy(n, 0);
+    /* First commit the checkpoint, then allow writes to the current tank. */
+    cv_job_barrier();
+    cv_job.saved = 1;
+    cv_job_barrier();
+}
+
+static void cf_reverb_job(uint32_t n)
+{
+    cv_checkpoint(n);
+    cv_advance(cf_part_mix.reverb.input, n, cf_part_mix.reverb.decay);
+}
+
+static void cf_reverb_join(void)
+{
+    uint32_t n = cv_job.pending;
+    if (n) {
+        if (cr_c1_wait()) {
+            if (cv_job.saved) {
+                memcpy(&cv, cf_part_mix.reverb.before, sizeof cv);
+                cv_ring_copy(n, 1);
+            }
+            cv_advance(cf_part_mix.reverb.input, n, cf_part_mix.reverb.decay);
+            cf_c1.faults++;
+        }
+        cv_job.pending = 0;
+    }
+}
+#endif
+
+static void cv_run(const int32_t *in, int32_t *ol, int32_t *orr, uint32_t nh, int32_t dec)
+{
+    cv_output_taps(ol, 0, nh);
+    cv_output_taps(orr, 7, nh);
+    cv_advance(in, nh, dec);
+}
+
+static void cv_dispatch(const int32_t *in, int32_t *ol, int32_t *orr, uint32_t nh, int32_t dec)
+{
+#if CF_CORE1 && CF_VLOAD
+    if (cv_job.can_defer && nh && cr_dualcore_active() && cr_c1_check()) {
+        cv_output_taps(ol, 0, nh);
+        cv_output_taps(orr, 7, nh);
+        cv_job.saved = 0;
+        for (uint32_t i = 0; i < nh; i++) cf_part_mix.reverb.input[i] = in[i];
+        cf_part_mix.reverb.decay = dec;
+        if (cr_c1_run(cf_reverb_job, nh)) {
+            cv_job.pending = nh;
+        } else {
+            cv_advance(in, nh, dec);
+        }
+        return;
+    }
+#endif
+    cv_run(in, ol, orr, nh, dec);
 }
 
 static void cfx_reverb(int32_t *l, int32_t *r, uint32_t n, int feed)
 {
     int32_t *hr = xf.t[1], *ol = xf.t[2], *orr = xf.t[3], any;
     uint32_t i, nh = n >> 1;
+#if CF_CORE1 && CF_VLOAD
+    /* Imported chains may contain the same effect more than once. */
+    cf_reverb_join();
+#endif
     int fed = cfx_send(l, r, n, feed);
     if (!cv.ready)
         cv_coefs(1, 45);
@@ -501,7 +650,7 @@ static void cfx_reverb(int32_t *l, int32_t *r, uint32_t n, int feed)
         return;                                   /* 15 s of nothing in: the tail is gone, nothing runs */
     XF_CALL(xf_down)(&xf.dn[1], cfx.m, hr, n);
     /* (switched off: the tail rings out, but in a second or two even at DECAY 100, where it would never end) */
-    cv_run(hr, ol, orr, nh, feed || cv.dec < 16000 ? cv.dec : 16000);
+    cv_dispatch(hr, ol, orr, nh, feed || cv.dec < 16000 ? cv.dec : 16000);
     for (i = 0, any = 0; i < nh; i++)
         any |= ol[i] | orr[i];
     if (any)

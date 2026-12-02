@@ -1,0 +1,172 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Real CoralFlower UI/MIDI/audio state, simulated panel and USB role.
+ * No device timing or physical keyboard compatibility is inferred here.
+ * cc -std=gnu11 -O1 -g -w -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src
+ *    tests/cf_usb_host_integration_test.c -o build/host/cf_usb_host_integration_test -lm
+ * Run each scenario in a fresh process: ui, direct, shared, roots, keys, gates. */
+#include "../tools/emu/web/emu_web.c"
+#include <assert.h>
+
+static void button(uint32_t b)
+{
+    web_buttons(1u << b); web_step(25);
+    web_buttons(0); web_step(25);
+}
+static void turn(uint32_t k, int n) { web_enc((int)k, n); web_step(40); }
+static void input(uint32_t status, uint32_t n, uint32_t v, uint32_t source)
+{
+    assert(midi_enqueue((status >> 4) | status << 8 | n << 16 | v << 24, source));
+    cf_midi_in();
+}
+static int held_voice(uint32_t p, uint32_t note)
+{
+    for (uint32_t v = 0; v < NVOICE; v++)
+        if (trk[p].v[v].active && trk[p].v[v].note == note && trk[p].v[v].gate)
+            return 1;
+    return 0;
+}
+static void disconnect(void)
+{
+    usb_midi_lost = 1;
+    cf_midi_in(); cf_xq_drain();
+    assert(!usb_midi_lost && !midi_in_overflow && !panic_req);
+}
+static void shot(const char *path)
+{
+    if (!path) return;
+    FILE *f = fopen(path, "wb"); assert(f);
+    fprintf(f, "P6\n240 240\n255\n");
+    for (uint32_t i = 0; i < 240u * 240u; i++) {
+        uint16_t v = emu_hal.lcd[i], c = (uint16_t)(v >> 8 | v << 8);
+        uint8_t rgb[3] = {(uint8_t)((c >> 11) * 255 / 31),
+                          (uint8_t)(((c >> 5) & 63) * 255 / 63), (uint8_t)((c & 31) * 255 / 31)};
+        assert(fwrite(rgb, 1, 3, f) == 3);
+    }
+    assert(!fclose(f));
+}
+
+#ifndef CF_USB_HOST_TEST_MAIN
+#define CF_USB_HOST_TEST_MAIN main
+#endif
+int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
+{
+    assert(argc >= 2); web_boot(); web_step(1600);
+    assert(!cf_usb_host_wanted());
+    if (!strcmp(argv[1], "ui")) {
+        cf_set_t before = cs;
+        button(EMU_B_GLO); turn(EMU_E_SELECT, 5);
+        assert(cu.scr == SCR_GLO && cu.page[SCR_GLO] == 5);
+        turn(EMU_E_K1, 1);
+        assert(cf_usb_host_wanted() && !memcmp(&before, &cs, sizeof cs));
+        cf_knob_t info; ui_knob_info(0, &info);
+        assert(!strcmp(info.name, "OTG") && !strcmp(info.val, "On"));
+        shot(argc > 2 ? argv[2] : NULL);
+        if (argc > 3) {
+            /* Preview actual UI animation; a bounded stream, no hardware. */
+            FILE *f = fopen(argv[3], "wb"); assert(f);
+            for (uint32_t frame = 0; frame < 28u; frame++) {
+                web_step(80);
+                assert(fwrite(emu_hal.lcd, sizeof emu_hal.lcd, 1, f) == 1);
+            }
+            assert(!fclose(f));
+        }
+        turn(EMU_E_K1, -1);
+        assert(!cf_usb_host_wanted() && !memcmp(&before, &cs, sizeof cs));
+        turn(EMU_E_SELECT, -1);
+        assert(cf_reset_page());
+        puts("PASS USB UI: panel navigation, on/off, settings and Reset preserved");
+    } else if (!strcmp(argv[1], "direct")) {
+        cfp_cfg.notes_in = CF_NI_DIRECT;
+        uint32_t ch = cfp_cfg.ch_chord;
+        input(0x90u | ch, 60, 100, 1); input(0x90u | ch, 67, 100, 2);
+        input(0xb0u | ch, 64, 127, 1); input(0x80u | ch, 60, 0, 1);
+        input(0xe0u | ch, 127, 127, 1);
+        assert(cr_mnote[0][60] & CR_MPED);
+        /* The sequencer owns this sounding pitch too, plus independent layer/drums. */
+        sqp.on = 1; sqp.n = 1; sqp.note[0] = 60;
+        trk_note_on(&trk[2], 72, 100);
+        track_t layer = trk[2], drums = trk[3];
+        assert(held_voice(0, 60) && held_voice(0, 67));
+        /* A queued USB key-down is stale; queued TRS must still be delivered. */
+        assert(midi_enqueue(9 | (0x90u | ch) << 8 | 62u << 16 | 100u << 24, 1));
+        assert(midi_enqueue(9 | (0x90u | ch) << 8 | 69u << 16 | 100u << 24, 2));
+        disconnect();
+        assert(!cr_mnote[0][60] && !cr_mnote[0][62]);
+        assert(cr_mnote[0][67] && cr_mnote[0][69]);
+        assert(!cr_mchan(0)->pedal && !cr_mchan(0)->bend);
+        assert(held_voice(0, 60) && held_voice(0, 67) && sqp.on);
+        assert(!memcmp(&layer, &trk[2], sizeof layer) && !memcmp(&drums, &trk[3], sizeof drums));
+        sqp.on = 0; sqp.n = 0;
+        input(0x90u | ch, 64, 100, 1); disconnect();
+        assert(!cr_mnote[0][64] && !held_voice(0, 64));
+        /* TRS's later pedal/bend takes ownership; USB unplug must retain it. */
+        input(0xb0u | ch, 64, 127, 1); input(0xb0u | ch, 64, 127, 2);
+        input(0xe0u | ch, 127, 127, 1); input(0xe0u | ch, 0, 70, 2);
+        disconnect(); assert(cr_mchan(0)->pedal && cr_mchan(0)->bend == 768);
+        puts("PASS direct detach: sustain/bend, stale notes, TRS, shared sequencer pitch and other parts");
+    } else if (!strcmp(argv[1], "shared")) {
+        cfp_cfg.notes_in = CF_NI_DIRECT;
+        uint32_t ch = cfp_cfg.ch_chord, note = 60;
+        for (uint32_t first = 1; first <= 2; first++) {
+            input(0x90u | ch, note, 100, first);
+            input(0x90u | ch, note, 100, 3u - first);
+            disconnect();
+            assert(cr_msource[0][note] == 2u && held_voice(0, note));
+            input(0x80u | ch, note, 0, 2);
+            assert(!cr_mnote[0][note] && !held_voice(0, note));
+            input(0x90u | ch, note, 100, first);
+            input(0x90u | ch, note, 100, 3u - first);
+            input(0x80u | ch, note, 0, first);
+            assert(held_voice(0, note));
+            input(0x80u | ch, note, 0, 3u - first);
+            assert(!held_voice(0, note));
+        }
+        input(0x90u | ch, note, 100, 1); input(0x90u | ch, note, 100, 2);
+        input(0xb0u | ch, 64, 127, 1); input(0x80u | ch, note, 0, 1);
+        disconnect(); assert(cr_msource[0][note] == 2u && held_voice(0, note));
+        input(0x80u | ch, note, 0, 2); assert(!held_voice(0, note));
+        input(0x90u | ch, note, 100, 1); input(0x90u | ch, note, 100, 2);
+        input(0xb0u | ch, 64, 127, 2);
+        input(0x80u | ch, note, 0, 1); input(0x80u | ch, note, 0, 2);
+        disconnect(); assert(cr_msource[0][note] == (2u << CF_MPED_SHIFT) && held_voice(0, note));
+        input(0xb0u | ch, 64, 0, 2); assert(!cr_mnote[0][note] && !held_voice(0, note));
+        input(0x90u | ch, note, 100, 1); input(0x90u | ch, note, 100, 2);
+        input(0xb0u | ch, 123, 0, 1); assert(cr_msource[0][note] == 2u && held_voice(0, note));
+        input(0xb0u | ch, 123, 0, 2); assert(!cr_mnote[0][note] && !held_voice(0, note));
+        /* Pedal-up while another source is physically down must clear stale
+         * sustain ownership, otherwise its later note-off would hang. */
+        input(0x90u | ch, note, 100, 1); input(0x90u | ch, note, 100, 2);
+        input(0xb0u | ch, 64, 127, 1); input(0x80u | ch, note, 0, 1);
+        input(0xb0u | ch, 64, 0, 1); assert(cr_msource[0][note] == 2u);
+        input(0x80u | ch, note, 0, 2); assert(!held_voice(0, note));
+        puts("PASS shared pitch: both source orders, ordinary offs, detach, pedal-up and CC123");
+    } else if (!strcmp(argv[1], "roots") || !strcmp(argv[1], "keys")) {
+        cs.notes_in = cfp_cfg.notes_in = !strcmp(argv[1], "roots") ? CF_NI_ROOTS : CF_NI_KEYS;
+        input(0x90, 60, 100, 1); input(0x90, 60, 100, 2);
+        input(0x90, 64, 100, 1); cf_xq_drain();
+        assert(cu.xnote[60] && cu.xnote[64]);
+        input(0x90, 65, 100, 1); /* queued at UI but not processed */
+        input(0x90, 69, 100, 2);
+        disconnect();
+        assert(cu.xnote[60] && cu.xnote[69] && !cu.xnote[64] && !cu.xnote[65]);
+        input(0x80, 60, 0, 2); input(0x80, 69, 0, 2); cf_xq_drain();
+        assert(!cu.xroots && !cu.xkeys);
+        puts("PASS roots/keys detach: overlapping TRS pitch, queued USB/TRS events and final releases");
+    } else if (!strcmp(argv[1], "gates")) {
+        cf_usb_host_set(1); cf_uh_buttons = fm1_in.buttons;
+        assert(!cf_usb_host_busy() && !cf_usb_host_abort());
+        sqp.on = 1; assert(cf_usb_host_abort()); sqp.on = 0;
+        dmp.on = 1; assert(cf_usb_host_abort()); dmp.on = 0;
+        cfm.running = 1; assert(cf_usb_host_abort()); cfm.running = 0;
+        fm1_in.notes = 1; assert(cf_usb_host_abort()); fm1_in.notes = 0;
+        fm1_in.buttons ^= 1; assert(cf_usb_host_abort()); fm1_in.buttons ^= 1;
+        host_enc[panel.enc[EN_K1]] = -1;
+        assert(cf_usb_host_abort() && host_enc[panel.enc[EN_K1]] == -1);
+        assert(panel_enc(EN_K1) != 0);            /* abort did not eat the knob action */
+        assert(!cf_usb_host_abort());
+        input(0x90, 60, 100, 2); assert(cf_usb_host_abort());
+        cf_usb_host_set(0); assert(cf_usb_host_abort());
+        puts("PASS discovery gate: transport, keys/buttons/encoders and pending external notes");
+    } else assert(!"unknown scenario");
+    return 0;
+}

@@ -33,11 +33,24 @@ SECTIONS
     /* Stack data is not copied from XIP and is not in the executable RAM
      * window (_rt_end). The HAL initializes it before starting core1. */
     .c1_stack (NOLOAD) : { . = ALIGN(8); _c1_stack_start = .; *(.c1_stack*) . = ALIGN(8); _c1_stack_end = .; } > RAMTEXT
+    /* Transient kick diagnosis. Each row initialized before publication, outside
+     * executable RAM, the copied image, core1 stacks and the normal pool. */
+    .kick_trace (NOLOAD) : { . = ALIGN(4); *(.kick_trace) } > RAMTEXT
     .data : { . = ALIGN(4); _data_start = .; *(.data*) *(.sdata*) . = ALIGN(4); _data_end = .; } > RAM AT > XIP
     _data_load = LOADADDR(.data);
     .bss (NOLOAD) : { _bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); _bss_end = .; } > RAM
     .pool (NOLOAD) : { _pool_start = .; *(.pool*) . = ALIGN(4); _pool_end = .; } > POOL
     .noinit (NOLOAD) : { *(.noinit*) } > NOINIT
+    /* Volatile snare diagnostics. Keep the existing reset records in place
+     * and the protected boot mailbox above this region out of reach. */
+    .snare_trace (NOLOAD) : { . = ALIGN(4); *(.snare_trace) } > NOINIT
+    .kick_hits (NOLOAD) : { . = ALIGN(4); *(.kick_hits) } > NOINIT
+    /* Radio state uses SRAM freed by the opt-in historical audio traces.
+     * Unlike the crash records above, this section is zeroed on EVERY boot. */
+    .ble_bss (NOLOAD) : {
+        . = ALIGN(4); _ble_bss_start = .; *(.ble_bss*)
+        . = ALIGN(4); _ble_bss_end = .;
+    } > NOINIT
     _guard0 = 0x01C74000; _ustack_lo = 0x01C74100; _ustack_top = 0x01C7A000;
     _guard1 = 0x01C7A000; _sstack_lo = 0x01C7A100; _sstack_top = 0x01C7C000;
     /DISCARD/ : { *(.comment) *(.note*) }

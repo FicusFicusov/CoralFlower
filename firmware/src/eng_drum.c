@@ -244,6 +244,14 @@ static void drum_note_on(track_t *t, voice_t *v)
     lane = drum_lane(v->note);                           /* (KIT-proof: the lane's own knobs pick the variant) */
     role = drum_gm_k(drum_knob(t, lane, 0), drum_knob(t, lane, 6), v->note, &st);
     lane = DV_TYPE_LANE[role];
+#if CF_KICK_TRACE
+    if (cfk.state == 1u) {
+        if (cfk.hit && (v == cfk.voice || lane == (uint32_t)cfk.voice->s[0]))
+            cfk_end(lane == (uint32_t)cfk.voice->s[0] ? CK_RETRIGGER : CK_REPLACED,
+                    CFK_DETAIL(CK_OWNER, DRUM_PART0, v->note), 0, 0, 0, 0);
+        if (v->note == cfk.target) cfk_new(v, i, CK_OPEN, 0);
+    }
+#endif
     L = &K[(uint32_t)v->s[0] & (DV_NLANE - 1u)];
     if (L->owner == i + 1u)                              /* this voice played another lane: it stops there */
         L->owner = 0;
@@ -330,7 +338,12 @@ static int32_t drum_level(track_t *t, const voice_t *v)
     return mulq15(e > 32767 ? 32767 : e, v->vel * 258);
 }
 
-static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
+#if CF_KICK_TRACE
+#define DRUM_KERNEL drum_render_kernel
+#else
+#define DRUM_KERNEL drum_render
+#endif
+static void DRUM_KERNEL(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     drum_lane_t *L = drum_lane_of(t, v);
     dv_param_t k;
@@ -390,6 +403,37 @@ static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
         out[i] += voice_amp(soft_knee(s + (s >> 2), 24000), m, i) * 2;   /* (x 2, not << 1: a negative sample) */
     }
 }
+
+#if CF_KICK_TRACE
+static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
+{
+    uint32_t sample = 4u;
+    if (cfk.voice == v) {
+        uint32_t age = cfk.frames - cfk.hit->start;
+        if (age == 0) sample = 0;
+        else if (age == 33u * CTL) sample = 1;
+        else if (age == 66u * CTL) sample = 2;
+        else if (age == 126u * CTL) sample = 3;
+    }
+    if (sample == 4u) { drum_render_kernel(t, v, out, n, m); return; }
+    if (n > CTL) n = CTL;
+    uint32_t clock = fm1_ticks();
+    memcpy(cfk.before, out, n * sizeof(*out));
+    uint32_t pre = fm1_ticks() - clock;
+    drum_render_kernel(t, v, out, n, m);
+    clock = fm1_ticks();
+    uint32_t peak = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        int32_t d = out[i] - cfk.before[i];
+        uint32_t mag = d < 0 ? 0u - (uint32_t)d : (uint32_t)d;
+        if (mag > peak) peak = mag;
+    }
+    cfk.hit->dry[sample] = peak;
+    cfk.hit->dry_mask |= 1u << sample;
+    cfk.dry_hook += pre + (fm1_ticks() - clock);
+}
+#endif
+#undef DRUM_KERNEL
 
 /* the GM drum map, the first C (key 7) is the kick (C2, 36) */
 static int32_t drum_keys(const track_t *t, uint32_t k)

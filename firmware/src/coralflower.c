@@ -25,6 +25,12 @@
 #ifndef FELUCCA_UAC
 #define FELUCCA_UAC 1            /* final stereo output to the computer, UAC1 capture; MIDI stays available */
 #endif
+#ifndef CF_BLE
+#define CF_BLE 1
+#endif
+#ifndef CF_KICK_TRACE
+#define CF_KICK_TRACE (CF_EVENT_DIAG && CF_CORE1 && !CF_BLE)
+#endif
 #define UA_CAP_CHANNELS 2u
 #define FX_UA_STAGE 0            /* capture the final mix in audio.c, not ChoralRoot's dry part stems */
 #ifndef FELUCCA_UART
@@ -155,6 +161,12 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n);
 #include "cf_fx.c"                        /* the effects chain (cr_fx.c's delay, reverb and chorus in it) */
 
 /* ------------------------------------------------------------ MIDI --- */
+#ifndef CR_USB_HOST
+#define CR_USB_HOST 1             /* manual, receive-only role; loaders retain usb.c's default 0 */
+#endif
+#include "cf_ble.h"
+#include "cf_usb_host.h"
+#define UH_ABORT() cf_usb_host_abort()
 #include "usb.c"
 #if FELUCCA_UART
 #include "midi_uart.c"
@@ -188,6 +200,9 @@ static void cf_flash_input(void);
 #include "storage.c"
 #endif
 #include "cr_bank.c"             /* upreset.c (32 user sounds, fm6_bank.c), the pools per engine */
+#ifdef FM1_HAVE_CPU1
+#define FL_PAINT_YIELD() fm1_paint_yield()
+#endif
 #include "flora/flora_canvas.c"
 #include "flora/flora.c"
 /* Keep autosave progressing during long draws too; no full UI reentry. */
@@ -204,6 +219,21 @@ static void cf_ui_pump(void);
 #include "fm6_store.c"
 #include "cf_backup.c"                     /* backup / restore over SysEx (after usb.c, the stores, cf_ui.c, cf_settings.c) */
 #include "cf_shim.c"
+#include "cf_usb_host.c"
+static int cf_ble_quiet(void)
+{
+    if (cf_usb_host_busy() || st_async_busy()) return 0;
+    /* Released envelopes still sound. Never erase the radio record during
+     * their tails, even when the sequencer and held-key counters are idle. */
+    for (uint32_t p = 0; p < NSND; p++)
+        for (uint32_t v = 0; v < NVOICE; v++)
+            if (trk[p].v[v].active) return 0;
+    return 1;
+}
+#include "cf_ble.c"
+#if CF_BLE
+#include "fm1_ble_power.h"
+#endif
 
 /* ----------------------------------------------------------- update --- */
 #if FELUCCA_OTA

@@ -107,11 +107,14 @@ static struct {
     uint8_t wdt_con;     /* as found at boot */
 } fm1_boot;
 
-static void fm1_reset_reason(void)
+static int fm1_reset_reason(void)
 {
+    fm1_p33_timeouts = 0;   /* boot precedes the BSS clear */
     fm1_boot.p3_rst = fm1_p33_read(FM1_P3_RST_SRC);
+    int p3_ok = fm1_p33_timeouts == 0;
     fm1_boot.rst_src = FM1_RST_SRC;
     fm1_boot.wdt_con = fm1_p33_read(FM1_P3_WDT_CON);
+    return p3_ok;
 }
 
 static void fm1_reboot(void)

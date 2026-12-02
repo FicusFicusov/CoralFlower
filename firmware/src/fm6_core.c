@@ -1,3 +1,4 @@
+#include "cf_fast_dsp.h"
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
  * Modifications Copyright (C) 2026 Kerem Kilic (Ellic Studio) */
@@ -419,7 +420,7 @@ typedef struct fm6_voice {                               /* a voice; operators i
                                                           * per block (0: the part's) */
 } fm6_voice_t;
 #define FM6_SILENT 1638400                               /* an envelope level no engine renders (MARK I: -96 dB) */
-enum { FM6_P_ADD = 4, FM6_P_FB = 0x40, FM6_P_RUN = 0x80 };   /* plan: bits 0-1 out bus, 4-5 in bus */
+enum { FM6_P_ADD = 4, FM6_P_STACKS = 8, FM6_P_FB = 0x40, FM6_P_RUN = 0x80 };   /* plan: bits 0-1 out bus, 4-5 in bus */
 
 /* ------------------------------------------------------ the operators --- */
 /* a render's scratch: the modulator buses and the voice's sum. Two with ChoralRoot's second core (docs/DUALCORE.md:
@@ -431,10 +432,13 @@ static fm6_scr_t fm6_scr[1 + CR_CPU1];
  * As in Dexed the sum is 16 bits, the sign its top bit (a gain ramp that overshoots wraps it) */
 static inline int32_t fm6_mki(int32_t ph, int32_t env)
 {
-    uint32_t e = ((uint32_t)FM6_MKI_LOG[((uint32_t)ph >> 12) & 2047u] + (((uint32_t)ph >> 8) & 0x8000u) + (uint32_t)env) &
-                 0xFFFFu;
-    int32_t y = (int32_t)(((uint32_t)FM6_MKI_EXP[e & 0x3FFu] >> ((e & 0x7FFFu) >> 10)) << 13);
-    return e & 0x8000u ? -y - 8192 : y;
+    uint32_t phase = (uint32_t)ph;
+    uint32_t attenuation = (uint32_t)env + FM6_MKI_LOG[(phase >> 12) & 2047u];
+    uint32_t magnitude = FM6_MKI_EXP[attenuation & 1023u] >> ((attenuation >> 10) & 31u);
+    /* Negative Mark I samples complement the magnitude before conversion to Q24.
+     * The phase sign toggles bit 15, including when the gain ramp wraps. */
+    int32_t sign = (int16_t)(attenuation ^ (phase >> 8));
+    return (int32_t)((magnitude ^ (uint32_t)(sign >> 31)) << 13);
 }
 
 /* OPL: the OPL's quarter-wave ROMs (oplSin); env: attenuation, 8 a step of 3/8 dB; 16 bits as above */
@@ -605,11 +609,109 @@ static void fm6_plan(fm6_voice_t *s, const int32_t *lv, uint32_t alg, uint32_t e
         }
         has |= 1u << out;
     }
+    /* In the packed lookup bit zero holds the phase sign. Ramps whose
+     * attenuation can wrap the Mark I sign bit take the ordinary route. */
+    if (eng == FM6_MARK1 && !s->loop && (alg == 4u || alg == 5u)) {
+        for (k = 0; k < 6u; ++k) {
+            if ((s->plan[k] & FM6_P_RUN) &&
+                ((unsigned)s->g[k] > (32767u - FM6_MKI_LOG[0]) || (unsigned)(s->g[k] + (int32_t)FM6_N * s->dg[k]) > (32767u - FM6_MKI_LOG[0])))
+                break;
+        }
+        if (k == 6u)
+            s->plan[0] |= FM6_P_STACKS;
+    }
+}
+
+/* Mark I's three two-operator stacks (algorithms 5 and 6 without a
+ * multi-operator feedback loop). Ramps and silent-operator routing come from
+ * fm6_plan. A disabled carrier can still leave a live modulator's feedback. */
+static inline __attribute__((always_inline)) int32_t fm6_mki_raw(uint32_t ph, int32_t gain)
+{
+    uint32_t attenuation = FM6_MKI_LOG[(ph >> 20) & 2047u] + (uint32_t)gain;
+    int32_t magnitude = FM6_MKI_EXP[attenuation & 1023u] >> ((attenuation >> 10) & 31u);
+    return magnitude ^ ((int32_t)ph >> 31);
+}
+
+static CF_DSP_HOT void fm6_mki_stacks(fm6_voice_t *s, uint32_t n, fm6_scr_t *S)
+{
+    uint32_t k, i;
+    for (i = 0; i < n; i++)
+        S->sum[i] = 0;
+    for (k = 0; k < 6u; k += 2) {
+        unsigned mod = s->plan[k], car = s->plan[k + 1];
+        int32_t eg = s->g[k], dg = s->dg[k], level = s->g[k + 1], delta = s->dg[k + 1];
+        uint32_t p = s->ph[k] << 8, step = (uint32_t)s->fq[k] << 8;
+        uint32_t q = s->ph[k + 1] << 8, freq = (uint32_t)s->fq[k + 1] << 8;
+        if (!(car & FM6_P_RUN)) {
+            if (mod & FM6_P_RUN) {
+                if (mod & FM6_P_FB) {
+                    int32_t prev=s->fb[0], y=s->fb[1];
+                    for(i=0;i<n;i++){
+                        uint32_t feedback=(uint32_t)((prev+y)>>(s->fbs+1u))<<8;
+                        prev=y;eg+=dg;
+                        y=(int32_t)((uint32_t)fm6_mki_raw(p+feedback,eg)<<13);
+                        S->bus[0][i]=y;p+=step;
+                    }
+                    s->ph[k]+=n*(uint32_t)s->fq[k];s->g[k]=eg;
+                    s->fb[0]=prev;s->fb[1]=y;
+                }
+                else {
+                    s->ph[k] += n * (uint32_t)s->fq[k];
+                    s->g[k] += (int)n * dg;
+                }
+            }
+            continue;
+        }
+        if (mod & FM6_P_RUN) {
+            if (mod & FM6_P_FB) {
+                int32_t prev = s->fb[0], y = s->fb[1];
+                unsigned sh = s->fbs + 1u;
+                for (i = 0; i < n; i++) {
+                    uint32_t feedback = (uint32_t)((prev + y) >> sh) << 8;
+                    prev = y;
+                    eg += dg;
+                    y = (int32_t)((uint32_t)fm6_mki_raw(p + feedback, eg) << 13);
+                    level += delta;
+                    int32_t sample = (int32_t)((uint32_t)fm6_mki_raw(q + ((uint32_t)y << 8), level) << 13);
+                    S->sum[i] = sample;
+                    p += step;
+                    q += freq;
+                }
+                s->fb[0] = prev;
+                s->fb[1] = y;
+            } else {
+                for (i = 0; i < n; i++) {
+                    eg += dg;
+                    uint32_t modulation = (uint32_t)fm6_mki_raw(p, eg) << 21;
+                    level += delta;
+                    int32_t sample = (int32_t)((uint32_t)fm6_mki_raw(q + modulation, level) << 13);
+                    S->sum[i] += sample;
+                    p += step;
+                    q += freq;
+                }
+            }
+            s->ph[k] += n * (uint32_t)s->fq[k];
+            s->g[k] = eg;
+        } else {
+            for (i = 0; i < n; i++) {
+                level += delta;
+                int32_t sample = (int32_t)((uint32_t)fm6_mki_raw(q, level) << 13);
+                S->sum[i] += sample;
+                q += freq;
+            }
+        }
+        s->ph[k + 1] += n * (uint32_t)s->fq[k + 1];
+        s->g[k + 1] = level;
+    }
 }
 
 static void fm6_run(fm6_voice_t *s, uint32_t n, fm6_scr_t *S)   /* the planned operators over n samples into S->sum */
 {
     uint32_t k, eng = s->eng;
+    if (s->plan[0] & FM6_P_STACKS) {
+        CF_DSP_CALL(fm6_mki_stacks)(s, n, S);
+        return;
+    }
     for (k = 0; k < n; k++)
         S->sum[k] = 0;
     for (k = 0; k < 6u; k++) {

@@ -83,6 +83,16 @@ void flc_line(flc_t *c, int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint8_t 
         flc_pset(c, (int)((x0 + dx * i / n) >> 8), (int)((y0 + dy * i / n) >> 8), col);
 }
 
+/* Column dx + dy ranges from -10 to 10. Each entry is the original
+ * signed integer lighting division for this brush radius. */
+static const int16_t stroke_light[5][21] = {
+    {-1000, -900, -800, -700, -600, -500, -400, -300, -200, -100, 0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000},
+    {-666, -600, -533, -466, -400, -333, -266, -200, -133, -66, 0, 66, 133, 200, 266, 333, 400, 466, 533, 600, 666},
+    {-500, -450, -400, -350, -300, -250, -200, -150, -100, -50, 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500},
+    {-400, -360, -320, -280, -240, -200, -160, -120, -80, -40, 0, 40, 80, 120, 160, 200, 240, 280, 320, 360, 400},
+    {-333, -300, -266, -233, -200, -166, -133, -100, -66, -33, 0, 33, 66, 100, 133, 166, 200, 233, 266, 300, 333},
+};
+
 void flc_stroke(flc_t *c, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t w0, int32_t w1,
                 int ramp, int32_t t0, int32_t t1)
 {
@@ -105,9 +115,16 @@ void flc_stroke(flc_t *c, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_
                 r = 5;
             for (ddy = -r; ddy <= r; ddy++) {
                 int hw = disc_hw[r][ddy < 0 ? -ddy : ddy], xx;
-                for (xx = px - hw; xx <= px + hw && hw >= 0; xx++) {
-                    int32_t lit = -((xx - px) + ddy) * 200 / (r + 1);
-                    flc_pset(c, xx, py + ddy, flc_ramp_px(ramp, t - lit, xx, py + ddy));
+                int row = py + ddy;
+                if (hw < 0 || (unsigned)row >= (unsigned)c->h) continue;
+                int left = px - hw < 0 ? 0 : px - hw;
+                int right = px + hw < c->w ? px + hw : c->w - 1;
+                const int16_t *light = stroke_light[r - 1];
+                for (xx = left; xx <= right; xx++) {
+                    int32_t shade = t + light[10 + xx - px + ddy];
+                    /* The checker seam rounds up at 86 or 171, respectively. */
+                    int step = (shade + (((xx ^ row) & 1) ? 170 : 85)) >> 8;
+                    c->px[row * c->w + xx] = FL_C(ramp, step < 0 ? 0 : step > 3 ? 3 : step);
                 }
             }
         }

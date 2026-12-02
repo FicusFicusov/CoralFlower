@@ -53,20 +53,13 @@ static void snd_num(uint32_t idx, char *b)
     b[2] = (char)('0' + (idx + 1u) % 10u);
     b[3] = 0;
 }
-/* the top bar's sound: engine, name; the pattern's letter after it when the sound is that pattern's own
- * (0.5: PRESETS / SELECT then change the pattern's, not HOME's) */
-static void draw_top_sound(uint32_t part, int xmax)   /* xmax: where the chips on the right begin */
+/* Fit the engine and preset name before the transport indicators. */
+static void draw_top_sound(uint32_t part, int xmax)
 {
-    char l[2], nm[13];
-    int x = 4, own, room;
-    uint32_t cur = sq_cur_pat(), k;
-    own = cur < SQ_NPAT && part < 3u && cfps.r[cur][part].own;
-    l[0] = (char)('A' + cur % SQ_NPAT);
-    l[1] = 0;
-    /* the name as fits before the chips (ARP, SEQ, REC), the pattern's letter always after it; short of room the
-     * engine's label goes first, then the name's end */
+    char nm[13];
+    int x = 4, room = xmax - x;
+    uint32_t k;
     str_cpy(nm, cf_snd[part].name, sizeof nm);
-    room = xmax - x - (own ? 7 + fb_text_w(&CF_FONT_UI, l, 1) : 0);
     k = (uint32_t)fb_text_w(&CF_FONT_UI, cf_engine_name(cf_snd[part].engine), 1) + 5u;
     if (fb_text_w(&CF_FONT_UI, nm, 1) + (int)k <= room) {
         x += fb_text(&CF_FONT_UI, x, Y_TOP + 1, cf_engine_name(cf_snd[part].engine), C_SEC(1), 1) + 5;
@@ -74,11 +67,7 @@ static void draw_top_sound(uint32_t part, int xmax)   /* xmax: where the chips o
     }
     for (k = str_len(nm); k && fb_text_w(&CF_FONT_UI, nm, 1) > room; )
         nm[--k] = 0;
-    x += fb_text(&CF_FONT_UI, x, Y_TOP + 1, nm, FL_INK, 1) + 4;
-    if (own) {
-        fb_rect(x, Y_TOP + 5, 2, 2, FL_INK3);
-        fb_text(&CF_FONT_UI, x + 5, Y_TOP + 1, l, C_ACC(0), 1);
-    }
+    fb_text(&CF_FONT_UI, x, Y_TOP + 1, nm, FL_INK, 1);
 }
 
 #include "cf_views.c"                           /* (the heads, the pager, the central pictures) */
@@ -191,11 +180,13 @@ static void draw_fx(void)
 }
 
 /* ------------------------------------------------------------------ HOME --- */
-static void draw_home(void)
+static void draw_home(int plant_ready)
 {
     char key[16], k2[8];
-    flora_render(&flo, &fl_cv);
-    draw_plant(Y_VIEW);
+    if (!plant_ready) {
+        flora_render(&flo, &fl_cv);
+        draw_plant(Y_VIEW);
+    }
     name_update();
     if (cu_name[0])
         draw_chord_name(6, Y_VIEW + 7, cu_name, cu_name_sub, cu_name_single);   /* (C MAJ's caps are at + 7) */
@@ -350,20 +341,23 @@ static void draw_edit(void)
 
 static void draw_generic(void)
 {
-    static const char *const PG_GLO[5] = {"Display", "MIDI", "Channels", "Play", "Reset"};
+    static const char *const PG_GLO[6] = {"Display", "MIDI", "Channels", "Play", "Reset", "OTG & BLE"};
     flora_render(&flo, &fl_cv);
     draw_plant(Y_VIEW);
     fb_veil(0, Y_VIEW, FB_W, H_VIEW, FL_BG);   /* (the plant faint: the picture leads) */
     switch (cu.scr) {
     case SCR_GLO: {
         static const char *const H[2] = {"SELECT", "page"};
-        static void (*const V[5])(int) = {view_display, view_midi, view_midi, view_play, view_reset};   /* (MIDI and
+        static void (*const V[6])(int) = {view_display, view_midi, view_midi, view_play, view_reset, view_usb}; /* (MIDI and
                                                                                                * Channels: one picture) */
-        uint32_t p = cu.page[SCR_GLO] % 5u;
+        uint32_t p = cu.page[SCR_GLO] % 6u;
         draw_head(PG_GLO[p]);
-        draw_pager((int)p, 5, 1, 0);
+        draw_pager((int)p, 6, 1, 0);
         draw_view(V[p]);
-        draw_hints(H, 1);
+        if (p == 5u) {
+            static const char *const BT_H[4] = {"SAVE", "hold", "SELECT", "page"};
+            draw_hints(BT_H, 2);
+        } else draw_hints(H, 1);
         break;
     }
     case SCR_BASS: {
@@ -514,43 +508,139 @@ static void draw_popup(void)
 
 /* -------------------------------------------------------------- the frame --- */
 static int cf_intro_draw(uint32_t dt);
+/* HOME is the only screen where the lower panel depends solely on these
+ * controls. The flora and transient messages are clipped above it. */
+static cf_spell_t home_spelling __attribute__((section(".pool")));
+static struct {
+    cf_form_t forms[CF_TOP_NBTN];
+    uint8_t algo, quantize, tonic, scale;
+    int8_t octave;
+    uint32_t keys;
+    uint16_t buttons;
+    int16_t glide;
+    uint8_t hold, sounding, root, tint, lit, valid;
+} home_panel __attribute__((section(".pool")));
+
+static void draw_home_panel(void)
+{
+    const cf_chord_out_t *ch = &cf_sn.out;
+    uint8_t lit = 0, tint = cf_panel(0);
+    int valid = home_panel.valid && !fb_full && home_panel.tint == tint;
+    int top = cfc_is_top(cs.chord.algo);
+    const cf_form_t *forms = top ? cs.chord.top : cs.chord.side;
+    uint32_t form_bytes = top ? sizeof cs.chord.top : sizeof cs.chord.side;
+    int spelling = valid && !memcmp(&cu_spell, &home_spelling, sizeof cu_spell);
+    int key_scale = home_panel.quantize == cs.chord.quantize && home_panel.tonic == cs.chord.tonic &&
+                    home_panel.scale == cs.chord.scale;
+    int keys = spelling && home_panel.keys == cu.keys && home_panel.buttons == ch->buttons &&
+               home_panel.hold == ch->hold && home_panel.sounding == ch->sounding &&
+               home_panel.root == ch->root_pc && key_scale && home_panel.algo == cs.chord.algo &&
+               home_panel.octave == cs.chord.octave && !memcmp(forms, home_panel.forms, form_bytes);
+    for (int k = 0; k < 4; k++)
+        if (cu.knob_ms[k] && (int32_t)(cu.now - cu.knob_ms[k]) < 900)
+            lit |= 1u << k;
+    int knobs = spelling && home_panel.lit == lit && home_panel.glide == trk[CF_PART_CHORD].p[P_GLIDE] &&
+                key_scale;
+    if (!keys) draw_keys();
+    if (!knobs) draw_knobs();
+    if (keys || knobs)
+        for (int row = Y_KEYS / FB_TS; row < FB_TY; row++) {
+            int y = row * FB_TS;
+            if (y >= Y_KEYS && (y >= Y_KNOBS || keys) && (y + FB_TS <= Y_KNOBS || knobs))
+                fb_retained_rows |= 1u << row;
+        }
+    if (!keys) {
+        memcpy(home_panel.forms, forms, form_bytes);
+        home_panel.algo = cs.chord.algo;
+        home_panel.quantize = cs.chord.quantize;
+        home_panel.tonic = cs.chord.tonic;
+        home_panel.scale = cs.chord.scale;
+        home_panel.octave = cs.chord.octave;
+        home_panel.keys = cu.keys;
+        home_panel.buttons = ch->buttons;
+        home_panel.hold = ch->hold;
+        home_panel.sounding = ch->sounding;
+        home_panel.root = ch->root_pc;
+    }
+    if (!spelling) home_spelling = cu_spell;
+    home_panel.glide = trk[CF_PART_CHORD].p[P_GLIDE];
+    home_panel.tint = tint;
+    home_panel.lit = lit;
+    home_panel.valid = 1;
+}
+
+static void draw_home_header(void)
+{
+    /* the layout's name, and a padlock for the Lock ones */
+    const char *an = cs.chord.algo >= CF_ALG_SIDE ? "Side" : "Top";
+    int lk = cs.chord.algo == CF_ALG_TOP_LOCK || cs.chord.algo == CF_ALG_SIDE_LOCK, xr = lk ? 195 : 206;
+    draw_topbar("", 0);
+    fb_text_r(&CF_FONT_UI, xr, Y_TOP + 1, an, FL_INK3, 1);
+    if (lk)
+        draw_lock(xr + 3, Y_TOP + 3, FL_INK3);
+    {
+        int x = xr - fb_text_w(&CF_FONT_UI, an, 1) - 6;
+        if (cu.arp_on) {                     /* the arpeggiator plays: a chip before the algorithm */
+            int w = fb_text_w(&CF_FONT_UI, "ARP", 1) + 6;
+            x -= w;
+            fb_rbox(x, Y_TOP + 2, w, 11, 2, C_ACC(1));
+            fb_text(&CF_FONT_UI, x + 3, Y_TOP + 1, "ARP", FL_BG, 1);
+            x -= 4;
+        }
+        {                                    /* the plaque: what plays (a pattern, the song, a rhythm, a take: its
+                                              * count-in, then its bar of 8); nothing playing, pale, what PLAY
+                                              * would start (0.6, the owner: "Показывать") */
+            char b[24];
+            uint32_t kind = dm_plaque(b, sizeof b);
+            if (kind != DMP_NONE)
+                x = dm_plaque_chip(x, b, kind) - 4;
+        }
+        draw_top_sound(CF_PART_CHORD, x);    /* (after the chips: the name fits before them) */
+    }
+}
+
+#if defined(FM1_HAVE_CPU1) && CF_CORE1
+static void draw_home_controls(void)
+{
+    draw_home_header();
+    cf_ui_pump();
+    fb_rect(0, Y_VIEW + H_VIEW, FB_W, Y_KEYS - Y_VIEW - H_VIEW, FL_BG);
+    draw_home_panel();
+    fb_clip(0, Y_VIEW, FB_W, Y_VIEW + H_VIEW);
+    fm1_c1_memory_barrier();
+    cf_home_controls_ready = 1;
+    fm1_c1_memory_barrier();
+}
+#endif
+
 static void cf_ui_draw(void)
 {
-    char top[24];
+    int plant_ready = 0, seq_controls_done = 0;
+    sq_cursor.valid = 0;
     CFU_MARK(CFU_DRAW);
     fb_unclip();
+    if (cu.scr != SCR_HOME || cu.upd_left || fb_full)
+        home_panel.valid = 0;
+#if defined(FM1_HAVE_CPU1) && CF_CORE1
+    if (cu.scr != SCR_SQ || cu.upd_left || fb_full) sq_panel_cache.valid = 0;
+#endif
     if (cf_intro_draw(cu.frame_dt)) {
+        home_panel.valid = 0;
         CFU_MARK(CFU_IDLE);
         return;
     }
     if (cu.scr == SCR_HOME) {
-        /* the layout's name, and a padlock for the Lock ones */
-        const char *an = cs.chord.algo >= CF_ALG_SIDE ? "Side" : "Top";
-        int lk = cs.chord.algo == CF_ALG_TOP_LOCK || cs.chord.algo == CF_ALG_SIDE_LOCK, xr = lk ? 195 : 206;
-        draw_topbar("", 0);
-        fb_text_r(&CF_FONT_UI, xr, Y_TOP + 1, an, FL_INK3, 1);
-        if (lk)
-            draw_lock(xr + 3, Y_TOP + 3, FL_INK3);
-        {
-            int x = xr - fb_text_w(&CF_FONT_UI, an, 1) - 6;
-            if (cu.arp_on) {                     /* the arpeggiator plays: a chip before the algorithm */
-                int w = fb_text_w(&CF_FONT_UI, "ARP", 1) + 6;
-                x -= w;
-                fb_rbox(x, Y_TOP + 2, w, 11, 2, C_ACC(1));
-                fb_text(&CF_FONT_UI, x + 3, Y_TOP + 1, "ARP", FL_BG, 1);
-                x -= 4;
-            }
-            {                                    /* the plaque: what plays (a pattern, the song, a rhythm, a take: its
-                                                  * count-in, then its bar of 8); nothing playing, pale, what PLAY
-                                                  * would start (0.6, the owner: "Показывать") */
-                char b[24];
-                uint32_t kind = dm_plaque(b, sizeof b);
-                if (kind != DMP_NONE)
-                    x = dm_plaque_chip(x, b, kind) - 4;
-            }
-            draw_top_sound(CF_PART_CHORD, x);    /* (after the chips: the name fits before them) */
+#if defined(FM1_HAVE_CPU1) && CF_CORE1
+        if (!cu.upd_left)
+            plant_ready = cf_paint_home_on_worker(draw_home_controls);
+#endif
+        if (plant_ready < 0) {
+            plant_ready = 0;
+            home_panel.valid = 0;
+            fb_unclip();
+            fb_retained_rows = 0;
         }
-        (void)top;
+        if (!plant_ready) draw_home_header();
     } else {
         draw_topbar(cu.scr == SCR_SQED ? (squ.trk == SQ_DRUMS ? "DRUMS" : squ.trk == SQ_BASS ? "BASS" :
                                           squ.trk == SQ_LAYER ? "LAYER" : "CHORDS") :
@@ -562,7 +652,7 @@ static void cf_ui_draw(void)
     cu_hints = 0;                                /* (the screen names its hints while it draws: draw_hints) */
     fb_clip(0, Y_VIEW, FB_W, Y_VIEW + H_VIEW);
     if (cu.scr == SCR_HOME)
-        draw_home();
+        draw_home(plant_ready);
     else if (cu.scr == SCR_SEL)
         draw_sel();
     else if (cu.scr == SCR_ENV)
@@ -572,7 +662,7 @@ static void cf_ui_draw(void)
     else if (cu.scr == SCR_FX)
         draw_fx();
     else if (sq_screen(cu.scr))
-        draw_seq();
+        seq_controls_done = draw_seq();
     else if (cu.scr == SCR_DRUM)
         draw_drum();
     else
@@ -603,11 +693,23 @@ static void cf_ui_draw(void)
         CFU_MARK(CFU_IDLE);
         return;
     }
-    fb_rect(0, Y_VIEW + H_VIEW, FB_W, Y_KEYS - Y_VIEW - H_VIEW, FL_BG);   /* the gap over the keys: the intro's plant
-                                                  * (cf_splash.c, 4 px lower) left its stem's foot there, and no
-                                                  * screen draws it (the owner saw it over the m6 key, 2026-10-19) */
-    draw_keys();
-    draw_knobs();
+    if (!plant_ready && !seq_controls_done) {
+#if defined(FM1_HAVE_CPU1) && CF_CORE1
+        sq_panel_cache.valid = 0;
+#endif
+        fb_rect(0, Y_VIEW + H_VIEW, FB_W, Y_KEYS - Y_VIEW - H_VIEW, FL_BG);
+        if (cu.scr == SCR_HOME) draw_home_panel();
+        else {
+            draw_keys();
+            draw_knobs();
+        }
+    } else if (plant_ready && home_panel.keys != cu.keys) {
+        /* An input arrived during painting. Keep every row touched by either pass. */
+        uint16_t early_retained = fb_retained_rows;
+        fb_retained_rows = 0;
+        draw_home_panel();
+        fb_retained_rows &= early_retained;
+    }
     cf_present();
     CFU_MARK(CFU_IDLE);
 }

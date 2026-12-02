@@ -15,8 +15,15 @@
                                                        * the palette as designed (cf_state.h: no panel correction);
                                                        * first, before cf_ui.c brings cf_state.h in */
 #define CF_UNIT 1
+#ifndef CF_BLE
+#define CF_BLE 0              /* the preview never opens a radio */
+#endif
+#include "../../firmware/src/cf_ble.h"
 #ifndef CF_EVENT_DIAG
 #define CF_EVENT_DIAG 0
+#endif
+#ifndef CF_KICK_TRACE
+#define CF_KICK_TRACE (CF_EVENT_DIAG && CF_CORE1)
 #endif
 #define UA_CAP_CHANNELS 2u
 #define FX_UA_STAGE 0                                /* as coralflower.c: capture after MASTER and the click */
@@ -57,6 +64,9 @@
 #define CF_CORE1 1                 /* independent FM/VA voice kernels; serial voice admission budget */
 #endif
 #define CF_VLOAD 1                 /* as coralflower.c: voices by the measured load (voice.c); the clock is the HAL's */
+#ifndef FM1_TICKS_PER_US
+#define FM1_TICKS_PER_US 1u
+#endif
 static uint32_t fm1_ticks(void);   /* (emu_hal_fw.h, after the firmware's first part) */
 #if CF_CORE1
 #define VL_NOW() (cf_c1_cpu_ticks() + cf_c1.saved_ticks)
@@ -166,6 +176,7 @@ static void cf_ui_pump(void);
 #include "../../firmware/src/cf_fb.c"
 #include "../../firmware/src/cf_sound.c"
 #include "../../firmware/src/cf_state.h"
+#include "../../firmware/src/cf_usb_host.h"
 #include "../../firmware/src/cf_draw.c"
 #include "../../firmware/src/cf_settings.c"
 #include "../../firmware/src/cf_ui.c"
@@ -179,3 +190,6 @@ static void cf_ui_pump(void);
 #define CRB_UPDATE_SCREEN(t) printf("update: screen '%s'\n", (t))
 #define CRB_UBOOT_GO() do { printf("restart: ROM USB boot\n"); fflush(stdout); exit(0); } while (0)
 #include "../../firmware/src/cf_shim.c"
+#include "../../firmware/src/cf_usb_host.c"
+static int cf_ble_quiet(void) { return !cf_usb_host_busy(); }
+#include "../../firmware/src/cf_ble.c"

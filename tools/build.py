@@ -361,12 +361,13 @@ def size_line(hdr):
     c1_stack = sz.get(".c1_stack", 0)
     xip, ram = t + rt + c1 + d, d + b
     s = (f"size: .text {t} B, .ram_text {rt} B, .c1_text {c1} B, .c1_stack {c1_stack} B "
-         f"(RAMTEXT {rt + c1 + c1_stack} of {0x6000}), .data {d} B, .bss {b} B; "
+         f"(RAMTEXT {rt + c1 + c1_stack + sz.get('.kick_trace', 0)} of {0x6000}), .data {d} B, .bss {b} B; "
          f"XIP {xip} B of {XIP_LEN} ({100 * xip / XIP_LEN:.1f}%), RAM {ram} B of {RAM_LEN} ({100 * ram / RAM_LEN:.1f}%)")
     if ".pool" in sz:
         s += f", POOL {sz['.pool']} B of {POOL_LEN} ({100 * sz['.pool'] / POOL_LEN:.1f}%)"
     if ".noinit" in sz:
-        s += f", NOINIT {sz['.noinit']} B of {NOINIT_LEN} ({100 * sz['.noinit'] / NOINIT_LEN:.1f}%)"
+        noinit = sum(sz.get(k, 0) for k in (".noinit", ".snare_trace", ".kick_hits", ".ble_bss"))
+        s += f", NOINIT region {noinit} B of {NOINIT_LEN} ({100 * noinit / NOINIT_LEN:.1f}%, includes zeroed BLE state)"
     return s
 
 
@@ -416,6 +417,11 @@ def check(img, syms, dis, rt):
         errors.append("RAM region overflow")
     if 0x54000 - pool < 8192:                     # keep >= 8 KiB of the pool spare
         errors.append(f"pool headroom {0x54000 - pool} B < 8192 B")
+    ble_start, ble_end = sym("_ble_bss_start"), sym("_ble_bss_end")
+    if ble_end > ble_start:
+        if not (0x01C7C020 <= ble_start < ble_end <= 0x01C7FD50 and ble_start % 4 == 0):
+            errors.append("BLE state exceeds available SRAM or overlaps protected boot records")
+        notes.append(f"zeroed BLE state {ble_start:#x}..{ble_end:#x}, below protected boot records")
     stack_start, stack_end = sym("_c1_stack_start"), sym("_c1_stack_end")
     if stack_end > stack_start:
         if not (sym("_rt_end") <= stack_start < stack_end <= 0x01C06000 and stack_start % 8 == 0):

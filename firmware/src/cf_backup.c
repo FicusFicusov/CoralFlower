@@ -13,6 +13,7 @@
  *   80 USB AUDIO -> schema 1, count, count x u32 (read-only; tools/cf_usb_audio_stats.py)
  *   81 FLASH AUDIO -> schema 1, count, count x u32 (read-only)
  *   82 EVENT TRACE [lane, offset u32] -> schema 1, lane, metadata count, metadata u32[], event count, events
+ *   86 RESET REPORT -> schema 1, count, count x u32 (read-only; tools/cf_reset_report.py)
  *
  * Objects. Those CoralFlower shares with ChoralRoot keep ChoralRoot's ids and formats (the sounds: a ChoralRoot backup's
  * sounds restore here, and back): 6, 7 the user sound banks (upreset.c, 2 x 16 records), 8 the FM6 patch bank
@@ -37,7 +38,7 @@
 #define CRB_HDR0 0x7Du
 #define CRB_HDR1 0x46u
 #define CRB_HDR2 0x4Cu
-enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84, CRB_VOICE_WORK = 85 };
+enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84, CRB_VOICE_WORK = 85, CRB_RESET_REPORT = 86, CRB_KICK_TRACE = 87 };
 #define CRB_VA 9u
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
@@ -62,7 +63,13 @@ _Static_assert(SQ_NCHUNK == 6u, "backup: one id per sequencer object");
 #define CFB_RAW_MAX CFB_MAX2(CFB_MAX2(CFB_MAX2(sizeof(up_bank_t), sizeof(fm6_bank_t)), CFB_MAX2(sizeof(va_store_t), sizeof(fm6u_t))), \
                              CFB_MAX2(CFB_MAX2(CFB_MAX2(sizeof(cf_rec_t), sizeof(cfl_data_t)), SQ_CHUNK), \
                                       CFB_MAX2(CRB_FM6_FEL, CFB_MAX2(CRB_FM6_MEL, CRB_VA_V1))))
-static uint8_t cfb_raw[CFB_RAW_MAX] __attribute__((section(".pool"), aligned(4)));   /* a PUT, staged */
+/* This CPU-only staging buffer can use ordinary RAM. Keep the pool's 8 KiB
+ * reserve for the radio DMA and existing sound/display buffers. */
+#if CF_BLE
+static uint8_t cfb_raw[CFB_RAW_MAX] __attribute__((aligned(4)));
+#else
+static uint8_t cfb_raw[CFB_RAW_MAX] __attribute__((section(".pool"), aligned(4)));
+#endif
 _Static_assert(ST_PAYLOAD_MAX >= 2048u + 256u, "backup: the reply and the data share st_buf");
 _Static_assert(CFB_RAW_MAX <= ST_PAYLOAD_MAX, "backup: every object fits one storage record");
 
@@ -183,7 +190,7 @@ static void cf_factory_erase(void)
             (void)st_erase(st_sector(crb_obj(CRB_IDS[i]), c));
         }
 #if FELUCCA_OTA && !defined(CF_EMU)
-    bootguard.pending = 0;                           /* (a wanted restart, not a crash) */
+    bootguard_intentional(&bootguard);
     usb_detach();
     fm1_delay_ms(30);
     fm1_reboot();
@@ -505,6 +512,87 @@ static void crb_usb_audio(void)
 }
 #endif
 
+/* One snapshot per boot. The guard's pending/failed counters are cleared after
+ * 30 s. Its mode/counted and dbg.prev_stage still describe the reset at boot. */
+static void crb_reset_report(void)
+{
+    uint32_t stage = felucca_dbg.prev_stage;
+    uint32_t stage_valid = cf_reset.previous_path != CF_PATH_UNKNOWN &&
+        ((stage >= BS_LOOP_INPUT && stage <= BS_LOOP_DRAW) || (stage >= BS_LOOP_IDLE && stage < BS_N));
+#ifdef CF_EMU
+    uint32_t hardware = 0, fault_record = 0, vec = 0, pc = 0;
+#else
+    uint32_t hardware = 1;
+    uint32_t fault_record = cf_reset.previous_path == CF_PATH_FAULT && fm1_crash.magic == FM1_CRASH_MAGIC;
+    uint32_t vec = fault_record ? fm1_crash.vec : 0u, pc = fault_record ? fm1_crash.pc : 0u;
+#endif
+    uint32_t fields[] = {hardware, cf_reset.p3_rst, cf_reset.rst_src, cf_reset.p3_ok,
+                         cf_reset.previous_path, stage, stage_valid, bootguard.mode, bootguard.counted,
+                         fault_record, vec, pc, bootguard.cls, fm1_ms};
+    crb_b(1);
+    crb_b(NELEM(fields));
+    for (uint32_t i = 0; i < NELEM(fields); i++)
+        crb_u32(fields[i]);
+}
+
+#if CF_KICK_TRACE
+/* This command only arms volatile diagnostics or reads frozen records. Sending
+ * data during playback would change the IRQ load; read rows after capture. */
+static void crb_kick_meta(void)
+{
+    uint32_t generation, state, frames, count, overflow, high, wrong;
+    fm1_irq_off();
+    generation = cfk.generation; state = cfk.state; frames = cfk.frames;
+    count = cfk.count; overflow = cfk.overflow; high = cfk.max_ticks; wrong = cfk.wrong_pattern;
+    fm1_irq_on();
+    crb_b(1); crb_b(0); crb_b(15);
+    crb_u32(generation); crb_u32(state); crb_u32(frames); crb_u32(CFK_CAP);
+    crb_u32(count); crb_u32(overflow); crb_u32(FS); crb_u32(FM1_TICKS_PER_US);
+    crb_u32(SHED_TICKS); crb_u32(VL_TARGET); crb_u32(HALF_FRAMES); crb_u32(CTL);
+    crb_u32(high); crb_u32(cfk.target ? cfk.target : 36u); crb_u32(wrong);
+}
+static void crb_kick_hit(uint32_t index)
+{
+    const cfk_hit_t *h = &cfk_hits[index];
+    crb_b(1); crb_b(1); crb_b(62);
+    crb_u32(cfk.generation); crb_u32(index); crb_u32(h->start); crb_u32(h->end);
+    crb_u32(h->reason); crb_u32(h->slot); crb_u32(h->detail); crb_u32(h->level);
+    crb_u32(h->valid & 1u); crb_u32(h->valid >> 1);
+    for (uint32_t a = 0; a < 2; a++)
+        for (uint32_t e = 0; e < 2; e++)
+            for (uint32_t j = 0; j < 4; j++) crb_u32(h->sig[e][a][j]);
+    for (uint32_t j = 0; j < 2; j++) {
+        const cfk_half_t *v = &h->history[j];
+        crb_u32(v->wall); crb_u32(v->lag); crb_u32(v->nested);
+        crb_u32(v->worker); crb_u32(v->wait);
+        for (uint32_t k = 0; k < 4; k++) crb_u32(v->part_us[k]);
+        crb_u32(v->layout);
+    }
+    crb_u32(VBUDGET); crb_u32(h->units); crb_u32(h->category); crb_u32(h->phase);
+    crb_u32(h->dry_mask);
+    for (uint32_t j = 0; j < 4; j++) crb_u32(h->dry[j]);
+    crb_u32(h->history[0].hook); crb_u32(h->history[1].hook);
+    for (uint32_t j = 0; j < 4; j++) crb_u32(cfk_prices[index][j]);
+    crb_u32(cfk_request_frame[index]);
+}
+static void crb_snare_publications(uint32_t index)
+{
+    const cfk_release_t *r = &cfk_releases[index];
+    crb_b(1); crb_b(2); crb_b(6u + 9u * CFK_PUBLICATIONS);
+    crb_u32(cfk.generation); crb_u32(index); crb_u32(cfk.target);
+    crb_u32(r->count); crb_u32(r->after); crb_u32(r->queued);
+    for (uint32_t i = 0; i < CFK_PUBLICATIONS; i++) {
+        if (i >= r->count) {
+            for (uint32_t k = 0; k < 9u; k++) crb_u32(0);
+            continue;
+        }
+        const cfk_publication_t *p = &r->recent[i];
+        crb_u32(p->frame); crb_u32(p->block); crb_u32(p->elapsed); crb_u32(p->deadline);
+        crb_u32(p->lag); crb_u32(p->nested); crb_u32(p->worker); crb_u32(p->wait); crb_u32(p->layout);
+    }
+}
+#endif
+
 /* ------------------------------------------------------------------ the dispatcher --- */
 #if CF_EVENT_DIAG
 #if CF_CORE1
@@ -707,6 +795,10 @@ static int crb_handle(const uint8_t *f, uint32_t n)
         crb_b(2);                                    /* RESTART; no samples */
         break;
     }
+    case CRB_RESET_REPORT:
+        if (na) return 0;
+        crb_reset_report();
+        break;
     case CRB_LIST:
         if (na) {
             crb_b(1);
@@ -740,6 +832,22 @@ static int crb_handle(const uint8_t *f, uint32_t n)
     case CRB_VOICE_WORK:
         if (na) return 0;
         crb_voice_work();
+        break;
+#endif
+#if CF_KICK_TRACE
+    case CRB_KICK_TRACE:
+        if (!na || (a[0] == 1 && (na == 1 || (na == 2 && (a[1] == 36 || a[1] == 38))))) {
+            if (na) {
+                uint32_t note = na == 2 ? a[1] : 36u;
+                if (cfk.state == 1u && cfk.target != note) return 0;
+                cfk_arm(note);
+            }
+            crb_kick_meta();
+        } else if (na == 2 && a[0] == 2 && cfk.state == 2 && a[1] < cfk.count) {
+            crb_kick_hit(a[1]);
+        } else if (na == 2 && a[0] == 3 && cfk.state == 2 && cfk.target == 38u && a[1] < cfk.count) {
+            crb_snare_publications(a[1]);
+        } else return 0;
         break;
 #endif
     case CRB_RENDER_STATS:
@@ -777,7 +885,7 @@ static int crb_handle(const uint8_t *f, uint32_t n)
 
 #if FELUCCA_OTA && !defined(CF_EMU)
 #ifndef CRB_REBOOT
-#define CRB_REBOOT() do { bootguard.pending = 0; usb_detach(); fm1_delay_ms(30); fm1_reboot(); } while (0)
+#define CRB_REBOOT() do { bootguard_intentional(&bootguard); usb_detach(); fm1_delay_ms(30); fm1_reboot(); } while (0)
 #endif
 #define CR_BACKUP_SERVICE 1                          /* cf_shim.c: no ed_service stub */
 /* The restart a reply promised (72 RESTART), ChoralRoot's timing (cr_backup.c crb_leave): after the reply's last USB

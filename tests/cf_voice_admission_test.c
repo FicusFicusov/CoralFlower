@@ -41,12 +41,46 @@ static void render_blocks(unsigned blocks) {
     int32_t out[CTL*2];while(blocks--)mix_block(out,CTL);
     while(web_midi_out_take()){}
 }
+/* The last bundled drum render takes 0.3 of one VA kernel. With four voices
+ * a 2+2 split fits the next block, even though a 3+1 split would not. */
+static void fractional_drum_attack(void)
+{
+    track_t *t=&trk[0];
+    clear_voices();
+    trk_note_on(&trk[CF_PART_DRUMS],36,100);
+    cf_c1.t=t;cf_c1.count=4;cf_c1.drum_job=1;
+    cf_c1.estimate_mark=t->engine|(va_cost(t)<<8);
+    cf_c1.unit_ticks=100;cf_c1.drum_estimate=30;
+    CHECK(cf_c1_partition()==2,"four VA kernels split 2+2 with a 0.3-kernel drum");
+    memset(vl_us,0,sizeof vl_us);vl_aside=0;cf_c1.irq_us=50;
+    vl_mark[0]=vl_mark_of(t);vl_prepare_cost[0]=75;vl_kernel_cost[0]=250;vl_drum_cost[0]=75;
+    vl_all=VL_TARGET-1000-cf_c1.irq_us;
+    CHECK(vl_cap(t)==4,"the measured 875us quartet fits in the remaining 1000us");
+    vl_all+=126;
+    CHECK(vl_cap(t)==3,"the same quartet is rejected when only 874us remain");
+    vl_all-=126;
+    const uint8_t chord[]={60,64,67,71};
+    for(unsigned i=0;i<4;i++)trk_note_on(t,chord[i],100);
+    unsigned main_before=cf_c1.voices0, worker_before=cf_c1.voices1;
+    render_blocks(1);
+    CHECK(cf_c1.voices0-main_before==2&&cf_c1.voices1-worker_before==2,
+          "the first real render executes the priced two kernels on each core");
+    check_notes(chord,4);
+    for(unsigned i=0;i<4;i++){
+        voice_t *v=trk_voice_of(t,chord[i]);
+        CHECK(v&&va_voice(t,v)->ticks==1&&v->s[7]>0,"each pitch reaches the first real VA block");
+    }
+    voice_t *kick=trk_voice_of(&trk[CF_PART_DRUMS],36);
+    CHECK(kick&&kick->env_out,"the ongoing real kick renders in that same block");
+    clear_voices();memset(vl_kernel_cost,0,sizeof vl_kernel_cost);
+}
 int main(int argc,char **argv) {
     unsigned preset=argc>1?(unsigned)atoi(argv[1]):25u;
     web_boot();pump(2200);web_enc(EMU_E_PRESETS,25-(int)cf_snd_pos(0));pump(300);
     CHECK(trk[0].engine==ENGI_VA&&trk_vmode(&trk[0])==V_POLY,"real polyphonic VA preset selected");
     CHECK(trk[CF_PART_DRUMS].engine==ENGI_DRUM,"real drum engine selected");
     if(failed)return 2;
+    fractional_drum_attack();
     clear_voices();trk[0].rr=5;set_cap(8);
     const uint8_t triad[]={60,64,67};
     for(unsigned i=0;i<3;i++)trk_note_on(&trk[0],triad[i],100);

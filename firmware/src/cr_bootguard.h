@@ -104,7 +104,16 @@ static inline void bootguard_settled(struct bootguard *g)
 }
 
 /* an intentional reset follows (UBOOT, an update's commit, a reboot asked for): not a failed boot */
-static inline void bootguard_intentional(struct bootguard *g) { g->pending = 0; }
+#ifdef CF_UNIT
+#include "cf_reset_report.h"
+#endif
+static inline void bootguard_intentional(struct bootguard *g)
+{
+    g->pending = 0;
+#ifdef CF_UNIT
+    cf_reset_marker = CF_PATH_TAG + CF_PATH_INTENTIONAL;
+#endif
+}
 
 /* the last boot was not clean: it followed a counted crash, or this is SAFE MODE */
 static inline int bootguard_unclean(const struct bootguard *g) { return g->counted || g->mode != BOOT_NORMAL; }

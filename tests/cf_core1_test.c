@@ -10,10 +10,26 @@
 static int host_run(void (*fn)(uint32_t), uint32_t arg);
 static int host_wait(void);
 static void host_hold(void);
+#ifndef CF_CORE1_LEGACY_BASELINE
+static void check_fm_workspace(const int32_t *sum, uint32_t core);
+#define FM6_TAP(sum, n) check_fm_workspace(sum, core)
+#endif
 #define CR_C1_HOST_RUN host_run
 #define CR_C1_HOST_WAIT host_wait
 #define CR_C1_HOST_HOLD host_hold
 #include "../tools/emu/web/emu_web.c"
+
+#ifndef CF_CORE1_LEGACY_BASELINE
+/* A scheduler may serialize two healthy pthreads. Check the buffer actually
+ * used by each render even when the kernels never overlap in this run. */
+static void check_fm_workspace(const int32_t *sum, uint32_t core)
+{
+    if (core >= sizeof fm6_scr / sizeof fm6_scr[0] || sum != fm6_scr[core].sum) {
+        fprintf(stderr, "FM render used the wrong scratch buffer for core %u\n", core);
+        exit(3);
+    }
+}
+#endif
 
 static unsigned checks, failed, frames, signal_frames, peak_voices, part_mask;
 static uint64_t coverage = 1469598103934665603ull;
@@ -25,6 +41,11 @@ static void (*pending_fn)(uint32_t);
 static uint32_t pending_arg;
 static int pending, permit, finished, quitting, gated, refuse, partial, fault_result;
 static unsigned posts, joins, holds, drum_jobs;
+#if CF_CORE1 && !defined(CF_CORE1_LEGACY_BASELINE)
+static unsigned chord_posts, kit_posts, expected_algorithm, group_kit_jobs;
+static unsigned prefer_drums;
+static fm6_voice_t chord_after_worker;
+#endif
 #if CF_CORE1
 static fm6_voice_t partial_state;
 static va_voice_t partial_va;
@@ -64,6 +85,12 @@ static void *thread_main(void *unused)
             CHECK(cf_c1.drum_job,"fault is injected after actual bundled drum work");
             memcpy(partial_drums,drum_kit,sizeof partial_drums);
         }
+        if (fn == cf_render_part_job && prefer_drums)
+            cf_part_mix.worker_ticks = cf_part_mix.worker == DRUM_PART0 ? 1000000 : 1;
+        if (inject == 4 && fn == cf_render_part_job)
+            memcpy(partial_drums,drum_kit,sizeof partial_drums);
+        if (inject == 3 && fn == cf_render_part_job)
+            chord_after_worker = FM6P(&trk[0])->v[0];
 #endif
         pthread_mutex_lock(&mu);
         fault_result = inject ? -2 : 0;
@@ -74,11 +101,23 @@ static void *thread_main(void *unused)
 }
 static int host_run(void (*fn)(uint32_t), uint32_t arg)
 {
+#if CF_CORE1 && !defined(CF_CORE1_LEGACY_BASELINE)
+    if (fn == cf_render_part_job) {
+        if (cf_part_mix.worker == DRUM_PART0) kit_posts++;
+        else chord_posts++;
+        if (expected_algorithm)
+            CHECK(fm6_ed(&trk[0])[FP_ALG] + 1u == expected_algorithm, "FM patch committed before worker dispatch");
+    }
+#endif
     if (refuse) return 0;
     pthread_mutex_lock(&mu);
     CHECK(!pending && !finished,"a completed job was joined before the next post");
 #if CF_CORE1 && !defined(CF_CORE1_LEGACY_BASELINE)
     if (fn == cf_c1_voice_job && cf_c1.drum_job) drum_jobs++;
+#if CF_WHOLE_PARTS
+    if (fn == cf_group_job && (cf_group.mask & (1u << DRUM_PART0)) && voice_count_part(&trk[DRUM_PART0]))
+        group_kit_jobs++;
+#endif
 #endif
     pending_fn = fn; pending_arg = arg; pending = 1; permit = !gated; posts++;
     pthread_cond_broadcast(&worker_cv); pthread_mutex_unlock(&mu); return 1;
@@ -88,6 +127,10 @@ static int host_wait(void)
     pthread_mutex_lock(&mu);
     permit = 1; pthread_cond_broadcast(&worker_cv);
     while (!finished) pthread_cond_wait(&worker_cv, &mu);
+#if CF_CORE1 && !defined(CF_CORE1_LEGACY_BASELINE)
+    if (pending_fn == cf_render_part_job && prefer_drums)
+        cf_part_mix.cost[DRUM_PART0] = 1000000;  /* explicit virtual durations for the untimed host */
+#endif
     int rc = fault_result; finished = 0; joins++;
     pthread_mutex_unlock(&mu); return rc;
 }
@@ -147,16 +190,92 @@ static void check_drum_partition(void)
     }
     cf_c1=saved;
 }
+
+static void check_layer_worker(const char *mode, const char *path)
+{
+    int32_t audio[2 * CTL];
+    sq_fresh(&sq_st.pat[0],4); sq_st.pat[0].hit[0][0] = 1;
+    cu.scr = SCR_SQED; squ.pat = 0;
+    cf_snd_t sound;
+    const unsigned engines[] = {ENGI_FM6, ENGI_FM6, ENGI_VA}, presets[] = {8,0,21};
+    for (unsigned p = 0; p < 3; p++) {
+        cf_snd_meta(engines[p],pool_pos_factory(engines[p],presets[p]),&sound);
+        cfps_set(0,p,&sound);
+    }
+    pump(140);
+    CHECK(trk[0].engine == ENGI_FM6 && trk[1].engine == ENGI_FM6 && trk[2].engine == ENGI_VA,
+          "real FM chord and bass exercise distinct scratch buffers beside the VA layer");
+    refuse = !strcmp(mode,"refuse");
+    gated = !strcmp(mode,"gated");
+    pcm = fopen(path,"wb");
+    if (!pcm) exit(3);
+    /* One chord voice selects the whole-chord/drum fallback. With two or
+     * more voices this scheduler splits the chord's voices instead. */
+    trk_note_on(&trk[0],60,100);
+    trk_note_on(&trk[1],44,94); trk_note_on(&trk[2],72,87);
+    trk_note_on(&trk[DRUM_PART0],36,100);
+    prefer_drums = !strcmp(mode,"drums") || !strcmp(mode,"drum-fault");
+    pump(180);
+    trk[0].p[P_E0] = 7;
+    if (strcmp(mode,"serial")) expected_algorithm = 7;
+    pump(80);
+    CHECK(fm6_ed(&trk[0])[FP_ALG] == 6, "edited algorithm used by the rendered chord");
+    CHECK(chord_posts || !strcmp(mode,"serial"), "whole-chord job was requested");
+    if (prefer_drums) CHECK(kit_posts > 20,"measured drum kernel selected for overlap");
+    if (!strcmp(mode,"drum-fault")) {
+        trk_note_on(&trk[DRUM_PART0],36,100);
+        partial=4; mix_block(audio,CTL); partial=0;
+        CHECK(holds && !cf_c1.inflight && cr_dbg.c1==C1_GAVE_UP && cf_part_mix.worker==DRUM_PART0,"failed drum worker held");
+        CHECK(!memcmp(partial_drums,drum_kit,sizeof partial_drums) && !cf_part_mix.voices[DRUM_PART0],"failed drum job discarded without replay");
+        pump(60);
+    }
+    if (!strcmp(mode,"fault")) {
+        unsigned faults = cf_c1.faults;
+        cf_c1.drum_armed = 1;
+        trk[0].xf_on = 1; trk[0].xf = 1;
+        CHECK(!cf_mix_chord_and_layer(CTL) && trk[0].xf == 1, "a changing engine keeps its parameters on core0");
+        trk[0].xf = trk[0].xf_on = 0;
+        trk[0].p[P_E0] = expected_algorithm = 11;
+        partial = 3; mix_block(audio,CTL); partial = 0;
+        CHECK(cf_c1.faults == faults + 1 && holds && cr_dbg.c1 == C1_GAVE_UP, "failed chord worker held");
+        CHECK(!cf_c1.inflight && !cr_c1_split && !cf_part_mix.voices[0], "discarded chord and released its buffers");
+        CHECK(!memcmp(&chord_after_worker,&FM6P(&trk[0])->v[0],sizeof chord_after_worker), "failed chord never rendered twice");
+        CHECK(!FM6P(&trk[0])->pt.pok && !FM6P(&trk[0])->dc_y1, "untrusted part filter and modulation cache cleared");
+        for (unsigned i=0; i<NVOICE; i++) CHECK(!trk[0].v[i].env_out,"fallback ramp starts at zero");
+        pump(50);
+        unsigned held = 0;
+        for (unsigned i = 0; i < NVOICE; i++)
+            held += trk[0].v[i].active && trk[0].v[i].gate && trk[0].v[i].note == 60 && trk[0].v[i].env_out;
+        CHECK(held == 1 && fm6_ed(&trk[0])[FP_ALG] == 10,
+              "serial fallback continues the sounding chord with the edited algorithm");
+    }
+    cf_snd_meta(ENGI_VA,pool_pos_factory(ENGI_VA,21),&sound); cfps_set(0,1,&sound); pump(90);
+    trk_note_on(&trk[1],44,94);
+    if (!strcmp(mode,"parallel")) {
+        mix_block(audio,CTL);
+        CHECK(vl_parallel[1].invalid && vl_parallel[2].invalid, "serial VA bass and layer retire their previous split prices");
+    } else mix_block(audio,CTL);
+    pump(50);
+    CHECK(posts == joins && !pending && !finished && !cf_c1.inflight, "all worker jobs joined");
+    CHECK(signal_frames > 9000 && (part_mask & 15u) == 15u, "four sounding parts reached output");
+    fclose(pcm); pcm = NULL;
+}
 #endif
 int main(int argc, char **argv)
 {
     if (argc != 4) return 2;
     int serial = !strcmp(argv[1],"serial"), startup_fail = !strcmp(argv[1],"nostart");
     gated = !strcmp(argv[1],"gated");
-    cr_c1_off = serial;
+    cr_c1_off = serial || !strcmp(argv[1],"layer-serial");
     cr_c1_test_nostart = startup_fail;
     CHECK(!pthread_create(&worker, NULL, thread_main, NULL),"worker created");
     web_boot(); pump(2200);
+#if CF_CORE1 && !defined(CF_CORE1_LEGACY_BASELINE)
+    if (!strncmp(argv[1],"layer-",6)) {
+        check_layer_worker(argv[1]+6,argv[3]);
+        goto finished_case;
+    }
+#endif
 #if CF_CORE1
     CHECK(cr_dbg.c1 == (serial ? C1_OFF : startup_fail ? C1_FAILED : C1_OK),"startup/fallback status");
     CHECK(cr_dbg.rail_now[0] == 11 && cr_dbg.rail_now[1] == 3,"boot supply settings preserved");
@@ -242,7 +361,11 @@ int main(int argc, char **argv)
         CHECK(cf_c1.jobs > 100 && cf_c1.voices0 && cf_c1.voices1,"both cores render actual voices");
         CHECK(posts == joins,"all submitted jobs joined including startup");
 #ifndef CF_CORE1_LEGACY_BASELINE
+#if CF_WHOLE_PARTS
+        CHECK(group_kit_jobs > 100, "worker renders sounding drum tracks");
+#else
         CHECK(drum_jobs > 100 && cf_c1.bundle_total > 100,"drums share actual chord jobs on the worker");
+#endif
 #endif
     }
     CHECK(cf_c1.saved_ticks == 0,"host never invents hardware time savings");
@@ -258,6 +381,7 @@ int main(int argc, char **argv)
     CHECK(!crb_handle(bad,sizeof bad),"no reset or write arguments accepted");
 #endif
 #endif
+finished_case:
     pthread_mutex_lock(&mu); quitting = 1; pthread_cond_broadcast(&worker_cv); pthread_mutex_unlock(&mu);
     pthread_join(worker,NULL);
     printf("CORE1 mode=%s preset=%s frames=%u signal_frames=%u coverage=%016llx peak=%u parts=%x posts=%u joins=%u checks=%u failures=%u\n",

@@ -58,6 +58,13 @@ FM1_INLINE void fm1_lcd_baud(uint32_t b) { FM1_LCD_SPI_BAUD = b; }
 
 static void fm1_lcd_wait(void)
 {
+    /* The previous DMA often finished while the CPU converted the next
+     * tile. Acknowledge it without entering the timed wait path. */
+    uint32_t status = FM1_LCD_SPI_CON;
+    if (status & 0x8000u) {
+        FM1_LCD_SPI_CON = status | 0x4000u;
+        return;
+    }
 #ifdef CFR_WAIT_BEGIN
     CFR_WAIT_BEGIN();
 #endif

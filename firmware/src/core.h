@@ -521,4 +521,7 @@ static volatile uint32_t fm1_ms;  /* milliseconds since boot (TIMER4-based, TIME
 struct bootguard bootguard __attribute__((section(".noinit")));
 uint8_t cr_safe;                  /* this session runs in SAFE MODE (bootguard BOOT_SAFE): stores neither read nor written */
 #define ST_BLOCKED() (cr_safe)    /* storage.c st_load / st_save, cr_ui.c's loop slots: off in SAFE MODE */
-#define UAC_BLOCKED() (cr_safe)   /* usb.c: no USB audio stream in SAFE MODE */
+#define UAC_BLOCKED() (cr_safe)
+#if CF_KICK_TRACE
+#include "cf_kick_trace.h"
+#endif   /* usb.c: no USB audio stream in SAFE MODE */

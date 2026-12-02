@@ -79,9 +79,7 @@ static uint8_t cf_panel(int what)
 /* where key k's cap sits: lower keys on a 15 px grid, upper keys over the gaps between them */
 static void key_box(int key, int *x, int *y, int *w, int *h)
 {
-    int k, lower = 0;
-    for (k = 0; k < key; k++)
-        lower += !cf_key_is_upper(k);
+    int lower = cfc_lower_index(key);
     if (cf_key_is_upper(key)) {
         *x = lower * 15 - 7;
         *y = Y_KEYS;
@@ -266,6 +264,34 @@ static void draw_plant(int y0)
 {
     fb_blit2x(0, y0, fl_px, FLW, FLH);
 }
+
+#if defined(FM1_HAVE_CPU1) && CF_CORE1
+/* Until the foreground finishes the controls it owns the framebuffer and clip.
+ * CPU1 can already build the entire scene in its separate flora canvas. */
+static volatile uint32_t cf_home_controls_ready;
+static void cf_paint_home(uint32_t *audio_sequence)
+{
+    fm1_paint_audio = audio_sequence;
+    flora_render(&flo, &fl_cv);
+    while (!cf_home_controls_ready) fm1_paint_yield();
+    fm1_c1_memory_barrier();
+    draw_plant(Y_VIEW);
+    fm1_paint_audio = 0;
+}
+
+/* The foreground keeps sole UI ownership until the frame is complete.
+ * Interrupts remain enabled. Only the audio ISR posts to the audio mailbox.
+ * Main-loop flash service cannot begin during the worker's paint. */
+static int cf_paint_home_on_worker(void (*controls)(void))
+{
+    if (!cr_dualcore_active() || !sqp.on || flo.species != FL_SP_PLANT ||
+        flo.backdrop != FL_BD_SCENE) return 0;
+    cf_home_controls_ready = 0;
+    fb_worker_frame = fb_wait_job(cf_paint_home, 0, controls);
+    if (!fb_worker_frame) fb_touch(0, Y_VIEW, FB_W, Y_VIEW + FLH * 2);
+    return fb_worker_frame ? 1 : -1;
+}
+#endif
 
 /* the chord's name, big, over the plant (sharp and flat as signs) */
 /* HOME's chord name, its capitals' tops on the line `cap` (the key's in the corner): the root big, what follows it

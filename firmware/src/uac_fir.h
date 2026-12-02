@@ -7,6 +7,7 @@
 #define UAC_FIR_M 147u
 #define UAC_FIR_N 12u
 #define UAC_FIR_Q 15
+#define UAC_FIR_MAX_L1 54638u
 static const int16_t UAC_FIR[80][12] = {
     {98, -410, 1042, -1899, 2633, 29711, 2815, -1962, 1064, -417, 99, -6},
     {97, -404, 1020, -1836, 2453, 29708, 2998, -2025, 1086, -423, 101, -7},

@@ -93,12 +93,116 @@ static inline void ua_isr_service(void)                 /* the recording's endpo
 #include "cf_usb_audio.c"
 #endif
 
-static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 -> 24 bit */
+#if CF_KICK_TRACE
+static uint32_t cfk_release_stamp(uint32_t *queued)
 {
+#if FELUCCA_UAC
+    /* TIMER5 may consume or reset the FIFO. Read a coherent producer and
+     * consumer pair without changing the caller's interrupt state. */
+    const volatile uint32_t *consumer = &ua.cr, *producer = &ua.cw;
+    uint32_t read, written, stamp;
+    do {
+        read = *consumer;
+        written = *producer;
+        stamp = fm1_ticks();
+    } while (read != *consumer || written != *producer);
+    *queued = written - read;
+    return stamp;
+#else
+    *queued = 0;
+    return fm1_ticks();
+#endif
+}
+
+static void cfk_published(uint32_t stamp, uint32_t nested)
+{
+    cfk_publication_t *p = &cfk_publications[cfk.pub_next];
+    p->frame = cfk.frames;
+    p->block = (uint8_t)cfk.block;
+    p->elapsed = stamp - cfk.half_start + cfk.entry_lag;
+    p->deadline = (HALF_FRAMES + cfk.block * CTL) * DAC_TICKS * FM1_TICKS_PER_US / 24u;
+    p->lag = cfk.entry_lag;
+    p->nested = nested;
+    p->worker = cf_c1.busy_total - cfk.worker_at;
+    p->wait = cf_c1.wait_total - cfk.wait_at;
+    p->layout = (uint8_t)(cfk.block_layout ? cfk.block_layout : 8u);
+    cfk.worker_at = cf_c1.busy_total;
+    cfk.wait_at = cf_c1.wait_total;
+    cfk.pub_stamp = stamp;
+    cfk.pub_next = (cfk.pub_next + 1u) & (CFK_PUBLICATIONS - 1u);
+    if (cfk.pub_count < CFK_PUBLICATIONS) cfk.pub_count++;
+    cfk.block++;
+    cfk.half_hook += fm1_ticks() - stamp;
+}
+#endif
+
+static uint32_t audio_block(int32_t *dma, uint32_t n)       /* one control block, up to CTL frames */
+{
+#ifdef CF_UNIT
+    /* ALNK can already be reading this half after an interrupt delay. Its RAM
+     * must hold only final-format words, even while USB or FX are running. */
+    static int32_t out[2u * CTL] __attribute__((section(".pool")));
+#else
+    int32_t *out = dma;
+#endif
     uint32_t i;
     mix_block(out, n);
+#if CF_KICK_TRACE
+    /* The worker has joined. Attribute an unmarked disappearance only when the
+     * exact lane/slot and the drum engine itself establish natural expiry. */
+    if (cfk.voice && !cfk.voice->active) {
+        const drum_lane_t *lane = drum_lane_of(&trk[DRUM_PART0], cfk.voice);
+        cfk_end(lane && !drum_live(lane) ? CK_NATURAL : CK_UNKNOWN,
+                CFK_DETAIL(CK_OWNER, DRUM_PART0, cfk.target), 0, 0, 0, 0);
+    }
+#endif
     if (fx_usb_fixed)                                   /* Options > USB Level = Fixed: USB took the full level, the */
         usb_fixed_dac(out, n);                          /* DAC (speaker, headphones) gets MASTER's (fx.c) */
+    /* ALNK can start reading this block while the USB FIR or trace runs. */
+    uint32_t ordinary_frames = n;
+#if CF_KICK_TRACE
+    int snare_trace = n && cfk.state == 1u && cfk.target == 38u;
+    if (snare_trace) ordinary_frames--;
+#endif
+    for (i = 0; i < ordinary_frames; i++) {
+        if (i & 1u)
+            scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)out[2u * i];
+        uint32_t j = 2u * i;
+        dma[j] = out[j] * (1 << OUT_SHIFT) + (fx_out_blk ? out_frac[j] : 0);
+        dma[j + 1u] = out[j + 1u] * (1 << OUT_SHIFT) + (fx_out_blk ? out_frac[j + 1u] : 0);
+    }
+    uint32_t published = 0;
+#if CF_EVENT_DIAG || defined(CF_PROFILE_DMA_BLOCKS) || CF_KICK_TRACE
+#ifndef CF_PROFILE_DMA_BLOCKS
+    if (CFD_ACTIVE
+#if CF_KICK_TRACE
+        || snare_trace
+#endif
+       )
+#endif
+    {
+        __asm__ volatile("" ::: "memory"); /* DMA stores precede the timer sample. */
+#if CF_KICK_TRACE
+        if (snare_trace) {
+            /* Compute outside the mask. Only the last stereo store, its
+             * timestamp and nested counter must stay on the same IRQ edge. */
+            uint32_t j = 2u * i;
+            if (i & 1u) scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)out[j];
+            int32_t left = out[j] * (1 << OUT_SHIFT) + (fx_out_blk ? out_frac[j] : 0);
+            int32_t right = out[j + 1u] * (1 << OUT_SHIFT) + (fx_out_blk ? out_frac[j + 1u] : 0);
+            fm1_irq_off();
+            dma[j] = left;
+            dma[j + 1u] = right;
+            __asm__ volatile("" ::: "memory");
+            published = fm1_ticks();
+            uint32_t nested = t5_nested_ticks;
+            fm1_irq_on();
+            cfk_published(published, nested);
+        } else
+#endif
+            published = fm1_ticks();
+    }
+#endif
 #if FELUCCA_UAC
 #if defined(CF_UNIT)
     cf_usb_audio_capture(out, n);
@@ -122,23 +226,27 @@ static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 
     }
 #endif
 #endif
-    for (i = 0; i < n; i++) {
-        if (i & 1u)
-            scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)out[2u * i];
-        out[2u * i] *= 1 << OUT_SHIFT;
-        out[2u * i + 1u] *= 1 << OUT_SHIFT;
+#if CF_KICK_TRACE
+    if (cfk.state == 1u) {
+        cfk.wrong_pattern += !sqp.on || sqp.pat != 0;
+        cfk.layout |= cfk.block_layout ? cfk.block_layout : 8u;
+        cfk.block_layout = 0;
+        cfk_advance(n);
     }
-    if (fx_out_blk)                                     /* Output Clean (fx.c): the 7 bits under the Q15 sample */
-        for (i = 0; i < 2u * n; i++)
-            out[i] += out_frac[i & (2u * CTL - 1u)];
+#endif
+    return published;
 }
 
-/* Overload: two halves in a row above 85 % (the render plus TIMER5 nested in it), fade one voice over the
- * next block, and one more each half while it lasts. Keep each part's
- * lowest POLY note and MONO / LEGATO / UNISON lead, as the shared budget does. */
+/* Keep the current victim ordering. The DMA guard measures time on the audio critical path. */
 static volatile uint8_t shed_req;
-static uint8_t shed_over;                              /* bit k: the half k halves ago was over 85 % */
-#define HALF_TICKS (HALF_FRAMES * 1000000u / FS * FM1_TICKS_PER_US)   /* a half (2902 us) */
+#ifndef CF_PROFILE_DMA_BLOCKS
+static uint8_t shed_over;                              /* legacy two-half guard without per-block timestamps */
+#endif
+#ifdef CF_PROFILE_DMA_BLOCKS
+#define HALF_TICKS (HALF_FRAMES * DAC_TICKS * FM1_TICKS_PER_US / 24u)
+#else
+#define HALF_TICKS (HALF_FRAMES * 1000000u / FS * FM1_TICKS_PER_US)
+#endif
 /* FM1_AUDIO_ACK_LATE 1: the half's pending bit cleared after its render, as every build to 0.18's second did (a
  * build switch, should a unit want the old order: CR_ACK_LATE=1 ./build.sh). 0: before it, see fm1_alnk0_irq */
 #ifndef FM1_AUDIO_ACK_LATE
@@ -146,6 +254,46 @@ static uint8_t shed_over;                              /* bit k: the half k halv
 #endif
 #define SHED_TICKS ((HALF_FRAMES * 1000000u / FS) * 85u / 100u * FM1_TICKS_PER_US)   /* 85 % of a half */
 static uint32_t shed_count;
+#ifdef CF_PROFILE_DMA_BLOCKS
+/* Carry at most four halves' 15% reserve (~1.74 ms). Charge actual occupancy,
+ * including nested IRQs, against the admission target. Entry lag is a real
+ * deadline risk but is not time occupied by this ISR for a second time. */
+#define SHED_MARGIN (HALF_TICKS - SHED_TICKS)
+#define SHED_CREDIT_MAX (4u * SHED_MARGIN)
+#ifdef VL_TARGET
+#define SHED_WORK_TARGET (VL_TARGET * FM1_TICKS_PER_US)
+#else
+#define SHED_WORK_TARGET SHED_TICKS
+#endif
+/* These site numbers also identify the evidence in diagnostic command 87.
+ * For a reserve request it is the credit before charging the trigger half.
+ * For a DMA block it is the elapsed time at publication, including entry lag. */
+enum { SHED_RESERVE = 12, SHED_ENTRY, SHED_MISSED, SHED_DMA0, SHED_CONFIRMED0 = SHED_DMA0 + HALF_FRAMES / CTL };
+static uint8_t shed_deferred;
+static int32_t shed_credit = SHED_CREDIT_MAX;
+static uint32_t shed_evidence, shed_first_ticks = HALF_TICKS * CTL / HALF_FRAMES;
+
+static void shed_occupancy(uint32_t all, uint32_t lag)
+{
+    int32_t before = shed_credit;
+    /* Saturation bounds both a quiet run's credit and a stalled IRQ's debt.
+     * Time below budget repays old debt before building fresh credit. */
+    int64_t balance = (int64_t)before + SHED_WORK_TARGET - all;
+    if (balance >= SHED_CREDIT_MAX) {
+        shed_credit = SHED_CREDIT_MAX;
+        shed_deferred = 0;
+    } else if (balance < -(int64_t)SHED_CREDIT_MAX) {
+        shed_credit = -(int32_t)SHED_CREDIT_MAX;
+    } else {
+        shed_credit = (int32_t)balance;
+    }
+    if (!shed_req && all > SHED_WORK_TARGET && shed_credit <= 0 &&
+        (lag > SHED_TICKS || all > SHED_TICKS - lag)) {
+        shed_req = SHED_RESERVE;
+        shed_evidence = before > 0 ? (uint32_t)before : 0u;
+    }
+}
+#endif
 
 /* Match the endpoint timestamp with its nested-IRQ total without masking IRQs.
  * A TIMER5 between the reads invalidates the pair; retry after it returns. */
@@ -162,13 +310,17 @@ static inline uint32_t audio_wall_snapshot(uint32_t t0, uint32_t *nested)
 
 /* end of a half: all = its ticks, TIMER5 nested in it included -> the render alone in us. The deadline sees
  * both, and how far behind its boundary the half started (lag, ChoralRoot: cr_cpu1.h cr_prof_entry; a half that
- * starts 600 us late and renders 2400 is as late as one of 3000); shed after 2 overloaded halves in a row (out of
- * line: keeps the ISR's render loops as they were) */
+ * starts 600 us late and renders 2400 finishes as late as one of 3000). */
 static __attribute__((noinline)) uint32_t shed_check(uint32_t all, uint32_t lag, uint32_t nested)
 {
+#ifdef CF_PROFILE_DMA_BLOCKS
+    shed_occupancy(all, lag);
+    if (shed_req) {
+#else
     shed_over = (uint8_t)(shed_over << 1 | (all + lag > SHED_TICKS));
     if ((shed_over & 3u) == 3u) {
         shed_req = 1;
+#endif
         CFD_EVENT(CFD_AUDIO, CFD_SHED_REQUEST, nested / FM1_TICKS_PER_US, all, lag);
         CFD_FLASH_CONTEXT(CFD_AUDIO);
     }
@@ -188,6 +340,13 @@ static void shed_voice(void)
 #if CF_VLOAD
     uint32_t part = 0, slot = 0, reason = 0;
     best = voice_shed_victim(&part, &slot, &reason);
+#ifdef CF_PROFILE_DMA_BLOCKS
+    /* Reserve debt can request work reduction before a DAC block is late.
+     * A release or extra unison is eligible; leave the musical attacks to
+     * the entry, missed-boundary and actual DMA deadline guards. */
+    if (best && reason != 4u &&
+        (shed_req == SHED_RESERVE || shed_req >= SHED_CONFIRMED0)) return;
+#endif
     if (best) {
         const engine_t *e = ENGINES[trk[part].engine];
         uint32_t detail = reason | part << 4 | slot << 7 | (uint32_t)e->oneshot << 11 |
@@ -195,6 +354,13 @@ static void shed_voice(void)
         CFD_EVENT(CFD_AUDIO, CFD_SHED, detail,
             best->note | (uint32_t)best->gate << 8 | (uint32_t)best->stage << 16 | (uint32_t)trk[part].engine << 24,
             e->level ? e->level(&trk[part], best) : best->env);
+#if CF_KICK_TRACE
+#ifdef CF_PROFILE_DMA_BLOCKS
+        CK_RELEASE(best, CK_DEADLINE, CFK_DETAIL(shed_req, part, best->note), reason, shed_evidence);
+#else
+        CK_RELEASE(best, CK_DEADLINE, CFK_DETAIL(0u, part, best->note), reason, 0);
+#endif
+#endif
         voice_kill(best);
         shed_count++;
     }
@@ -274,19 +440,34 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
     uint32_t t0;
     felucca_dbg.in_audio = 1;                   /* first: TIMER5 nests from here on (main.c) */
     p = fm1_audio_pending();
-    t0 = fm1_ticks();
+#if CF_KICK_TRACE
+    int snare_timing = cfk.state == 1u && cfk.target == 38u;
+    if (snare_timing) {
+        fm1_irq_off();
+        t5_nested_ticks = 0;
+        t0 = fm1_ticks();
+        fm1_irq_on();
+    } else
+#endif
+        t0 = fm1_ticks();
 #if CF_EVENT_DIAG
     cf_diag_poll();
 #endif
-    t5_nested_ticks = 0;
+#if CF_KICK_TRACE
+    if (!snare_timing)
+#endif
+        t5_nested_ticks = 0;
 #if CF_CORE1
     cf_c1.saved_ticks = 0;
 #endif
     fm1_audio_ack_aux(p);
     if (p & FM1_AUDIO_HALF) {
         uint32_t half, b, us, lag, wall, wall_t5;
+#if CF_EVENT_DIAG || defined(CF_PROFILE_DMA_BLOCKS)
+        uint32_t diag_late = 0;
+#endif
 #if CF_EVENT_DIAG
-        uint32_t diag_late = 0, diag_behind = 0;
+        uint32_t diag_behind = 0;
 #endif
         int32_t *o;
         /* THE PENDING BIT IS CLEARED BEFORE THE RENDER (0.18's third build). Cleared after it, as before, a half
@@ -294,18 +475,56 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
          * render, then cleared. Nobody rendered the next half, and the DAC played the one from two halves before
          * again: 2.9 ms of old sound spliced in, a pop in anything sustained (a reverb tail, a delay's repeats),
          * once for every half counted late. Cleared here, the boundary that passes during a late render keeps its
-         * interrupt: the ISR runs again as it returns, the late half's last block was written long before the DAC
-         * got to it (the DAC needs block k 726 us x k after the boundary), and nothing is heard until the ISR is
-         * 2.1 ms behind (cr_dbg.stale counts that) */
+         * interrupt: the ISR runs again as it returns. The DAC starts block k about 726 us x k after the boundary;
+         * a late half can still publish every block in time. */
 #if !FM1_AUDIO_ACK_LATE
         fm1_audio_ack_half();
 #endif
         half = fm1_audio_free_half();
         o = &abuf[half * HALF_WORDS];
+#ifdef CF_PROFILE_DMA_BLOCKS
+        uint32_t stale_at_entry = cr_dbg.stale;
+        int acted = 0, confirm = 0;
+#endif
         lag = cr_prof_entry(t0, HALF_TICKS);
+#ifdef CF_PROFILE_DMA_BLOCKS
+        if (cr_dbg.stale != stale_at_entry) {
+            shed_req = SHED_MISSED;
+            shed_evidence = cr_dbg.stale - stale_at_entry;
+        } else if (lag && (lag >= SHED_TICKS || shed_first_ticks >= SHED_TICKS - lag)) {
+            shed_req = SHED_ENTRY;
+            shed_evidence = lag + shed_first_ticks;
+        }
+#endif
+#if CF_KICK_TRACE
+        if (cfk.state == 1u) {
+            cfk.busy = cf_c1.busy_total; cfk.wait = cf_c1.wait_total;
+            if (cfk.target == 38u) {
+                cfk.worker_at = cfk.busy;
+                cfk.wait_at = cfk.wait;
+                cfk.half_start = t0;
+                cfk.entry_lag = lag;
+                cfk.block = 0;
+            }
+            cfk.jobs = cf_c1.jobs; cfk.v0 = cf_c1.voices0; cfk.v1 = cf_c1.voices1;
+            cfk.layout = 0; cfk.half_hook = cfk.dry_hook = 0;
+        }
+#endif
+#ifdef CF_PROFILE_DMA_BLOCKS
+        /* Only the first soft request after repaying the full reserve may
+         * wait for fresh block costs. A cheap first block cannot perpetually
+         * defer a loss on a pattern whose later blocks exceed the budget. */
+        confirm = shed_req == SHED_RESERVE && !shed_deferred;
+        if (confirm) shed_deferred = 1;
+        if (shed_req && !confirm) {
+#else
         if (shed_req) {
-            shed_req = 0;
+#endif
             shed_voice();
+#ifdef CF_PROFILE_DMA_BLOCKS
+            acted = 1;
+#endif
+            shed_req = 0;
         }
         for (b = 0; b < HALF_FRAMES; b += CTL) {
 #if FELUCCA_UAC
@@ -314,23 +533,92 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 #ifdef FM1_INPUT_LAT
             kb_out_tick = t0 + (HALF_FRAMES + b) * DAC_TICKS;   /* when this block plays (seq.c kb_lat) */
 #endif
-            audio_block(o + 2u * b, CTL);
-#if CF_EVENT_DIAG
-            if (CFD_ACTIVE) {
-                /* Completion of each actual block, not all/4. The boundary lag
-                 * is still cr_prof_entry's estimate: this is deadline risk,
-                 * not a direct observation of a stale DMA sample. */
-                uint32_t elapsed = fm1_ticks() - t0 + lag;
+#ifdef VOICE_BUDGET_AFTER_BLOCK
+            if (voice_pool.bundled)
+                voice_budget_before_block(fm1_ticks() - t0 + lag, b, FM1_TICKS_PER_US);
+#endif
+#if defined(CF_UNIT) && CF_CORE1 && CF_VLOAD
+            cv_job.can_defer = 1;
+#endif
+            uint32_t published = audio_block(o + 2u * b, CTL);
+            (void)published;
+#if CF_EVENT_DIAG || defined(CF_PROFILE_DMA_BLOCKS)
+#ifndef CF_PROFILE_DMA_BLOCKS
+            if (CFD_ACTIVE)
+#endif
+            {
+                /* Last sample published versus the start of the block at the
+                 * DAC. A miss is deadline risk, not proof of audible silence. */
+                uint32_t elapsed = published - t0 + lag;
+#ifdef CF_PROFILE_DMA_BLOCKS
+                /* USB capture is outside this block's DAC deadline, but it
+                 * consumes CPU time before the next block can start. */
+                uint32_t work_elapsed = elapsed;
+#if FELUCCA_UAC
+                if (ua.cap_alt)
+                    work_elapsed = fm1_ticks() - t0 + lag;
+#endif
+#endif
                 uint32_t deadline = (HALF_FRAMES + b) * DAC_TICKS * FM1_TICKS_PER_US / 24u;
+#ifdef CF_PROFILE_DMA_BLOCKS
+                if (!b) shed_first_ticks = elapsed - lag;
+                if (elapsed >= deadline - SHED_MARGIN) {
+                    /* The current block is published. React before computing
+                     * the next block, at most once per half. A near miss on
+                     * the final block transfers the request to the next entry. */
+                    if (b + CTL == HALF_FRAMES || !acted) {
+                        confirm = 0;
+                        shed_req = SHED_DMA0 + b / CTL;
+                        shed_evidence = elapsed;
+                        if (b + CTL < HALF_FRAMES) {
+                            shed_voice();
+                            shed_req = 0;
+                            acted = 1;
+                        }
+                    }
+                } else if (confirm && b + CTL < HALF_FRAMES &&
+                           work_elapsed - lag > SHED_WORK_TARGET / (HALF_FRAMES / CTL) * (b / CTL + 1u)) {
+                    shed_req = SHED_CONFIRMED0 + b / CTL;
+#if CF_KICK_TRACE
+                    /* Both fields fit in microseconds. Only form them for a
+                     * live probe; neither participates in the timing decision. */
+                    if (cfk.voice) {
+                        uint32_t current = (work_elapsed - lag) / FM1_TICKS_PER_US;
+                        if (current > 65535u) current = 65535u;
+                        shed_evidence = (current << 16) | (shed_evidence / FM1_TICKS_PER_US);
+                    }
+#endif
+                    shed_voice();
+                    shed_req = 0;
+                    acted = 1;
+                    confirm = 0;
+                }
+#endif
                 if (elapsed > deadline) {
                     diag_late |= 1u << (b / CTL);
+#if CF_EVENT_DIAG
                     if (elapsed - deadline > diag_behind) diag_behind = elapsed - deadline;
+#endif
                 }
+#ifdef VOICE_BUDGET_AFTER_BLOCK
+                voice_budget_after_block(work_elapsed, b + CTL, FM1_TICKS_PER_US);
+#endif
             }
+#endif
+#if defined(CF_UNIT) && CF_CORE1 && CF_VLOAD
+            /* Timestamp the published DAC samples first. Charge the join to this half. */
+            cv_job.can_defer = 0;
+            cf_reverb_join();
 #endif
         }
 #if FM1_AUDIO_ACK_LATE
         fm1_audio_ack_half();
+#endif
+#ifdef CF_PROFILE_DMA_BLOCKS
+        if (diag_late) cr_dbg.stale++;
+#endif
+#ifdef CF_PROFILE_DMA_BLOCKS
+        if (confirm) shed_req = 0;
 #endif
         cr_prof_half();                                 /* the half's stages (cr_cpu1.h): core 1's wait is in the
                                                          * half's time, so the meter and the shed see it */
@@ -372,10 +660,29 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 #if CF_CORE1
         cf_c1.irq_us = wall_t5 / FM1_TICKS_PER_US;
         cf_c1.last_wall_us = wall / FM1_TICKS_PER_US;
+#ifdef VOICE_BUDGET_AFTER_BLOCK
+        voice_pool.last_half_us = cf_c1.last_wall_us + lag / FM1_TICKS_PER_US;
+#endif
         cf_c1.last_serial_us = us + cf_c1.saved_ticks / FM1_TICKS_PER_US;
         cf_c1.wall_total += cf_c1.last_wall_us;
         cf_c1.serial_total += cf_c1.last_serial_us;
         vl_half(us, FM1_TICKS_PER_US);
+#if CF_KICK_TRACE
+        if (cfk.state == 1u) {
+            uint32_t t = fm1_ticks();
+            cfk.history[0] = cfk.history[1];
+            if (cfk.layout & 64u) memcpy(cfk.last_prices, cfk.prices, sizeof cfk.prices);
+            cfk_half_t *h = &cfk.history[1];
+            h->wall = wall; h->lag = lag; h->nested = wall_t5;
+            h->worker = cf_c1.busy_total - cfk.busy; h->wait = cf_c1.wait_total - cfk.wait;
+            h->layout = cfk.layout | (cf_c1.jobs - cfk.jobs) << 8 |
+                (cf_c1.voices0 - cfk.v0) << 16 | (cf_c1.voices1 - cfk.v1) << 24;
+            for (uint32_t i = 0; i < 4; i++) h->part_us[i] = vl_us[i];
+            uint32_t used = cfk.half_hook + cfk.dry_hook + (fm1_ticks() - t);
+            h->hook = used;
+            if (used > cfk.max_ticks) cfk.max_ticks = used;
+        }
+#endif
 #else
         vl_half(us, FM1_TICKS_PER_US);
 #endif                  /* (voice.c: the next half's voices count from it) */
@@ -410,6 +717,11 @@ extern void isr_alnk0(void);
 static void audio_init(void)                   /* codec and ALNK0 bring-up (fm1_audio.h) */
 {
     uint32_t i;
+#ifdef CF_PROFILE_DMA_BLOCKS
+    shed_req = shed_deferred = 0;
+    shed_credit = SHED_CREDIT_MAX;
+    shed_first_ticks = HALF_TICKS * CTL / HALF_FRAMES;
+#endif
     for (i = 0; i < 2u * HALF_WORDS; i++)
         abuf[i] = 0;
     fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);

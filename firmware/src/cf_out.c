@@ -56,7 +56,7 @@ static void motion_unguard(uint32_t f)
  *   CC 123              all notes off: the part's MIDI notes released (the pedal honoured), the part's voices too
  *                       when no MIDI note is held then
  * Felucca's chords (CHRD), its arpeggiator and live recording were the sequencer's: gone. A part's MIDI notes and the
- * engine's stream share its voices exactly as before (a MIDI note-off ends that note, whoever started it). */
+ * engine's stream share its voices; note-off keeps pitches still owned by local keys or the sequencer. */
 #define CR_MPED 0x80u                            /* cr_mnote: the key is up, the pedal holds the note */
 typedef struct {
     int16_t bend;                                /* signed 14-bit, 0 = centre */
@@ -65,6 +65,16 @@ typedef struct {
 static cr_mch_t cr_mch[2];                       /* parts 0 / 1 (CHORD / BASS) */
 static uint8_t cr_mnote[2][128];                 /* 1: a MIDI note-on holds it; | CR_MPED: the pedal does */
 static uint8_t cr_mheld[2];                      /* notes cr_mnote holds per part (CC 123's check), at most 128 */
+/* Per pitch: USB/TRS/BLE key-down bits 1/2/4, pedal-held bits 8/16/32. A shared
+ * pitch stays until every source releases it, regardless of note-on order. */
+static uint8_t cr_msource[2][128] __attribute__((section(".pool")));
+static uint8_t cr_musb_ctl[2], cr_mble_ctl[2]; /* last writer of pedal/bend/wheel/expression/pressure/breath/foot/porta */
+#define CF_MKEYS 7u
+#define CF_MPED_SHIFT 3u
+static uint32_t cf_midi_source_bit(uint32_t source)
+{
+    return source >= 1u && source <= 3u ? 1u << (source - 1u) : 0u;
+}
 
 static cr_mch_t *cr_mchan(uint32_t p)
 {
@@ -87,24 +97,33 @@ static void cr_mrelease(uint32_t p, uint32_t note)
 {
     if (cr_mnote[p][note]) {
         cr_mnote[p][note] = 0;
+        cr_msource[p][note] = 0;
         if (cr_mheld[p])
             cr_mheld[p]--;
-        trk_note_off(&trk[p], note);
+        if (!cfp_holds(p, note) && !sqp_holds(p, note))
+            trk_note_off(&trk[p], note);
     }
 }
 static void cr_mpedal_up(uint32_t p)
 {
     uint32_t n;
     cr_mchan(p)->pedal = 0;
-    for (n = 0; n < 128u; n++)
-        if (cr_mnote[p][n] & CR_MPED)
+    for (n = 0; n < 128u; n++) {
+        if (cr_msource[p][n]) {
+            cr_msource[p][n] &= CF_MKEYS;
+            if (!cr_msource[p][n]) cr_mrelease(p, n);
+            else cr_mnote[p][n] = 1;
+        } else if (cr_mnote[p][n] & CR_MPED) {
             cr_mrelease(p, n);
+        }
+    }
 }
 static void cr_mforget(uint32_t p)               /* a panic: the part's MIDI notes forgotten (their offs end nothing) */
 {
     if (p < 2u) {
         memset(cr_mnote[p], 0, sizeof cr_mnote[p]);
         cr_mheld[p] = 0;
+        memset(cr_msource[p], 0, sizeof cr_msource[p]);
     }
     midi_bend_q8[p] = midi_bend_target[p] = 0;
     trk[p].bend_raw = 0;
@@ -124,8 +143,10 @@ static void cr_mcontrol(uint32_t p, uint32_t cc, uint32_t v)
     case 120:                                    /* all sound off: ignores the pedal */
         trk_all_off(t);
         for (n = 0; n < NVOICE; n++)
-            if (t->v[n].active)
+            if (t->v[n].active) {
+                CK_RELEASE(&t->v[n], CK_STOP, CFK_DETAIL(CK_CC120, p, 255u), 0, 0);
                 voice_kill(&t->v[n]);
+            }
         cr_mforget(p);
         break;
     case 121:                                    /* reset all controllers (mod_midi: wheel, pressure, expression) */
@@ -137,9 +158,10 @@ static void cr_mcontrol(uint32_t p, uint32_t cc, uint32_t v)
     case 123:                                    /* all notes off: normal releases, the pedal honoured */
         for (n = 0; n < 128u; n++)
             if (cr_mnote[p][n] && !(cr_mnote[p][n] & CR_MPED)) {
-                if (c->pedal)
+                if (c->pedal) {
                     cr_mnote[p][n] |= CR_MPED;
-                else
+                    cr_msource[p][n] = (uint8_t)((cr_msource[p][n] & CF_MKEYS) << CF_MPED_SHIFT | (cr_msource[p][n] & (CF_MKEYS << CF_MPED_SHIFT)));
+                } else
                     cr_mrelease(p, n);
             }
         if (!cr_mheld[p])
@@ -491,26 +513,116 @@ static void cf_click_mix(int32_t *out, uint32_t n)
 static uint16_t cf_xq[CF_XQ];                    /* note | down << 7 */
 static uint32_t cf_xq_ms[CF_XQ];                 /* when it came (fm1_ms) */
 static volatile uint32_t cf_xq_w, cf_xq_r;
-static void cf_xq_put(uint32_t note, uint32_t down, uint32_t ms)
+static volatile uint32_t cf_xlost_w[3];
+static volatile uint8_t cf_xlost;
+static void cf_xq_put(uint32_t note, uint32_t down, uint32_t ms, uint32_t source)
 {
     uint32_t w = cf_xq_w;
     if (w - cf_xq_r >= CF_XQ && down)
         return;
     if (w - cf_xq_r >= CF_XQ)
         cf_xq_r++;                               /* (a note-off never lost: the oldest goes) */
-    cf_xq[w % CF_XQ] = (uint16_t)(note | (down ? 0x80u : 0u));
+    cf_xq[w % CF_XQ] = (uint16_t)(note | (down ? 0x80u : 0u) | (cf_midi_source_bit(source) << 8));
     cf_xq_ms[w % CF_XQ] = ms;
     RING_PUBLISH();
     cf_xq_w = w + 1u;
 }
 
-/* usb.c's midi_in_q (USB and TRS) is drained here: notes on the chord / bass channels play the parts directly
+/* usb.c's midi_in_q (USB, TRS and Bluetooth) is drained here: notes on the chord / bass channels play the parts directly
  * (cr_midi.c crm_map, ChoralRoot's), with the pedal, bend and controllers (midi_event above) */
 static uint8_t cfx_direct;                       /* NOTES IN was Direct at the last look (cf_midi_in) */
+static void cf_midi_source_release(uint32_t source)
+{
+    uint32_t p, n, bit = cf_midi_source_bit(source);
+    if (!bit) return;
+    for (p = 0; p < 2u; p++) {
+        uint32_t ctl = source == 1u ? cr_musb_ctl[p] : cr_mble_ctl[p];
+        for (n = 0; n < 128u; n++) {
+            uint32_t owned = cr_msource[p][n];
+            if (!owned)
+                continue;
+            owned &= ~(bit | (bit << CF_MPED_SHIFT)); /* this source's key and pedal tail */
+            if (ctl & 1u) owned &= CF_MKEYS;     /* this source also owned the shared channel pedal */
+            cr_msource[p][n] = (uint8_t)owned;
+            if (!owned) cr_mrelease(p, n);
+            else cr_mnote[p][n] = (uint8_t)(1u | ((owned & CF_MKEYS) ? 0u : CR_MPED));
+        }
+        if (ctl & 1u) cr_mchan(p)->pedal = 0;
+        if (ctl & 2u) { cr_mchan(p)->bend = 0; cr_mbend(p); }
+        if (ctl & 4u) trk[p].mw = 0;
+        if (ctl & 8u) trk[p].ex_off = 0;
+        if (ctl & 16u) trk[p].at = 0;
+        if (ctl & 32u) trk[p].breath = 0;
+        if (ctl & 64u) trk[p].foot = 0;
+        if (ctl & 128u) trk[p].porta = 0;
+        if (source == 1u) cr_musb_ctl[p] = 0;
+        else cr_mble_ctl[p] = 0;
+    }
+    /* A boundary per source: two detachments before a UI frame must not
+     * discard new notes received between them from the surviving source. */
+    cf_xlost_w[source - 1u] = cf_xq_w;
+    RING_PUBLISH();
+    cf_xlost |= (uint8_t)bit;
+}
+
+static int cf_midi_note_source(uint32_t p, uint32_t status, uint32_t n, uint32_t vel, uint32_t source)
+{
+    uint32_t st = status & 0xf0u, bit = cf_midi_source_bit(source);
+    if (!bit) return 1;
+    if (st == 0xb0u && n == 123u) {              /* this source's keys go up, respecting the pedal */
+        for (n = 0; n < 128u; n++)
+            if (cr_msource[p][n] & bit)
+                cf_midi_note_source(p, 0x80u, n, 0, source);
+        return 1;
+    }
+    if (st != 0x90u && st != 0x80u) return 0;
+    uint32_t owned = cr_msource[p][n];
+    if (st == 0x90u && vel) {
+        owned = (owned & ~(bit | bit << CF_MPED_SHIFT)) | bit;
+        midi_event(0x90u, p, n, vel);            /* retrigger, retaining any other source's ownership */
+        cr_msource[p][n] = (uint8_t)owned;
+    } else {
+        if (!(owned & bit)) return 1;           /* stale off or repeated off */
+        owned &= ~bit;
+        if (cr_mchan(p)->pedal) owned |= bit << CF_MPED_SHIFT;
+        cr_msource[p][n] = (uint8_t)owned;
+        if (!owned) cr_mrelease(p, n);
+        else cr_mnote[p][n] = (uint8_t)(1u | ((owned & CF_MKEYS) ? 0u : CR_MPED));
+    }
+    return 1;
+}
+
+static void cf_midi_source(uint32_t p, uint32_t status, uint32_t d1, uint32_t source)
+{
+    uint32_t st = status & 0xf0u, bit = 0;
+    if (st == 0xe0u) bit = 2u;
+    else if (st == 0xd0u) bit = 16u;
+    else if (st == 0xb0u) {
+        if (d1 == 64u) bit = 1u;
+        else if (d1 == 1u) bit = 4u;
+        else if (d1 == 11u) bit = 8u;
+        else if (d1 == 2u) bit = 32u;
+        else if (d1 == 4u) bit = 64u;
+        else if (d1 == 65u) bit = 128u;
+        else if (d1 == 121u) bit = 255u;
+    }
+    cr_musb_ctl[p] = (uint8_t)((cr_musb_ctl[p] & ~bit) | (source == 1u ? bit : 0u));
+    cr_mble_ctl[p] = (uint8_t)((cr_mble_ctl[p] & ~bit) | (source == 3u ? bit : 0u));
+}
+
 static void cf_midi_in(void)
 {
     uint32_t w = mi_w;
+    uint32_t lost = (usb_midi_lost ? 1u : 0u) | (ble_midi_lost ? 4u : 0u);
     uint8_t en[2] = {1, 1}, ch[2];
+    if (lost & 1u) {
+        usb_midi_lost = 0;
+        cf_midi_source_release(1u);
+    }
+    if (lost & 4u) {
+        ble_midi_lost = 0;
+        cf_midi_source_release(3u);
+    }
     ch[0] = cfp_cfg.ch_chord;
     ch[1] = cfp_cfg.ch_bass;
     if (cfx_direct && cfp_cfg.notes_in != CF_NI_DIRECT) {   /* Direct left: the notes it holds go up, as the FM-1
@@ -528,6 +640,8 @@ static void cf_midi_in(void)
         uint32_t at = mi_r % MQ, pkt = midi_in_q[at], status = (pkt >> 8) & 0xFFu;
         uint32_t d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu;
         mi_r++;
+        if (lost & cf_midi_source_bit(midi_in_source[at]))
+            continue;                          /* stale events of the lost source only */
         if (status >= 0xF8u || status == 0xF2u) {
             cf_clock_event(status, d1 | d2 << 7, midi_in_ms[at], midi_in_source[at]);
             continue;
@@ -536,15 +650,18 @@ static void cf_midi_in(void)
                                                   * channel with IN CH All (0.5.1, GitHub #2: a Digitakt's other tracks
                                                   * played chords) */
             if (!cfp_cfg.in_ch || (status & 0x0Fu) == cfp_cfg.in_ch - 1u)
-                cf_xq_put(d1, (status & 0xF0u) == 0x90u && d2, midi_in_ms[at]);
+                cf_xq_put(d1, (status & 0xF0u) == 0x90u && d2, midi_in_ms[at], midi_in_source[at]);
             continue;
         }
         if (status >= 0x80u && status < 0xF0u) {
             crm_act_t a[2];
             int i, n = crm_map(status, d1, d2, en, ch, a);
             for (i = 0; i < n; i++)
-                if (a[i].kind == CRM_FORWARD)
-                    midi_event(status & 0xF0u, a[i].part, d1, d2);
+                if (a[i].kind == CRM_FORWARD) {
+                    if (!cf_midi_note_source(a[i].part, status, d1, d2, midi_in_source[at]))
+                        midi_event(status & 0xF0u, a[i].part, d1, d2);
+                    cf_midi_source(a[i].part, status, d1, midi_in_source[at]);
+                }
         }
     }
 }

@@ -89,6 +89,7 @@ def main():
         f"#define UAC_FIR_M {M}u",
         f"#define UAC_FIR_N {N}u",
         f"#define UAC_FIR_Q {QB}",
+        f"#define UAC_FIR_MAX_L1 {max(sum(abs(int(v)) for v in phase) for phase in tab)}u",
         f"static const int16_t UAC_FIR[{L // 2}][{N}] = {{",
     ]
     for p in range(L // 2):

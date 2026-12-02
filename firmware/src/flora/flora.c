@@ -1,6 +1,9 @@
 #include "flora.h"
 #include "flora_lut.h"
 #include "flora_pal.h"
+#ifndef FL_PAINT_YIELD
+#define FL_PAINT_YIELD() ((void)0)
+#endif
 
 enum { FL_K_STEM = 0, FL_K_LEAF, FL_K_PETAL, FL_K_BUD, FL_K_BERRY, FL_K_THORN, FL_K_POLYP };
 enum { FL_SLOT_TRUNK = 12, FL_SLOT_CROWN = 13, FL_NSLOTS = 16 };
@@ -824,11 +827,19 @@ static void fl_blade(flc_t *c, const cam_t *k, const int32_t p0[3], const int32_
         for (j = 0; j < 3; j++)
             p[j] = p0[j] + d[j] * FR[i] / 255;
         fl_proj(k, p, &cx[i], &cy[i], 0);
-        for (j = 0; j < 3; j++)
-            q[j] = p[j] + h[j] * wf[i] / 255;
+        if (!wf[i]) {
+            lx[i] = rx[i] = cx[i];
+            ly[i] = ry[i] = cy[i];
+            continue;
+        }
+        int32_t offset[3];
+        for (j = 0; j < 3; j++) {
+            offset[j] = h[j] * wf[i] / 255;
+            q[j] = p[j] + offset[j];
+        }
         fl_proj(k, q, &lx[i], &ly[i], 0);
         for (j = 0; j < 3; j++)
-            q[j] = p[j] - h[j] * wf[i] / 255;
+            q[j] = p[j] - offset[j];
         fl_proj(k, q, &rx[i], &ry[i], 0);
     }
     flc_line(c, cx[0], cy[0], cx[4], cy[4], cb); /* seen edge on, a blade is a line */
@@ -1012,7 +1023,7 @@ static int fl_hill_far(int x, int h) { return h - 18 + ((fl_fsin(x * 9 + 100) * 
 static int fl_hill_near(int x, int h) { return h - 8 + ((fl_fsin(x * 15 + 500) * 2) >> 14); }
 
 /* dusk; the scene adds twinkling stars, a crescent moon with a halo, far hills against the glow, the near ground */
-static void fl_bd_dusk(flora_t *f, flc_t *c, int scene)
+static void fl_dusk_draw(flora_t *f, flc_t *c, int scene)
 {
     int W = c->w, H = c->h, x, y, i, hz = scene ? 60 : H + 6; /* (the hills hide the horizon) */
     uint8_t *px = c->px;
@@ -1050,6 +1061,27 @@ static void fl_bd_dusk(flora_t *f, flc_t *c, int scene)
             px[y * W + gx] = FL_BG;
         if (h & 0x100000u)
             fl_put(c, gx + 1, hn - 1, FL_BG);
+    }
+}
+
+/* The sky, moon, grass and hills are fixed at the panel resolution. The
+ * small read-only tile map leaves RAM for the two audio cores. */
+#include "flora_dusk.h"
+static void fl_bd_dusk(flora_t *f, flc_t *c, int scene)
+{
+    if (!scene || c->w != 120 || c->h != 70) {
+        fl_dusk_draw(f, c, scene);
+        return;
+    }
+    for (unsigned i = 0; i < sizeof fl_dusk_index; i++) {
+        if (!(i & 63u)) FL_PAINT_YIELD();
+        uint32_t tile = fl_dusk_tiles[fl_dusk_index[i]];
+        __builtin_memcpy(c->px + 4*i, &tile, 4);
+    }
+    for (unsigned i = 0; i < sizeof fl_dusk_stars / sizeof fl_dusk_stars[0]; i++) {
+        uint32_t h = fl_hash32(fl_dusk_stars[i].index * 7919u + 13u);
+        c->px[fl_dusk_stars[i].offset] = ((f->t >> 6) + h) % 48u < 2u ? FL_C(FL_R_SAND, 0) :
+            (h >> 20) & 1 ? FL_C(FL_R_SAND, 2) : FL_C(FL_R_SAGE, 2);
     }
 }
 
@@ -1158,6 +1190,7 @@ void flora_render(flora_t *f, flc_t *c)
     for (b = 0; b < 48; b++)
         bucket_head[b] = 0xFF;
     for (i = 0; i < f->nseg; i++) {
+        if (!(i & 7)) FL_PAINT_YIELD();
         fl_seg_t *s = &f->seg[i];
         int32_t mid[3], sx, sy, dz;
         if (!s->grow)
@@ -1173,8 +1206,10 @@ void flora_render(flora_t *f, flc_t *c)
         bucket_head[b] = (uint8_t)i;
     }
     for (b = 0; b < 48; b++)
-        for (i = bucket_head[b]; i != 0xFF; i = next[i])
+        for (i = bucket_head[b]; i != 0xFF; i = next[i]) {
+            FL_PAINT_YIELD();
             fl_draw_seg(f, c, &k, &f->seg[i]);
+        }
 
     for (i = 0; i < FL_MAX_PART; i++) /* near particles */
         if (f->part[i].life && !(i & 1))

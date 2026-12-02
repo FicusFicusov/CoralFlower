@@ -125,6 +125,15 @@ jobs:
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src tests/cf_settings_async_test.c \
              -o build/host/cf_settings_async_test -lm
           for chip in 0 1 restart restart-rom; do build/host/cf_settings_async_test "$chip"; done
+          for test in cf_update_hold_test cf_reset_report_test cf_drum_release_test; do
+            cc -std=gnu11 -O1 -w -DEMU_WEB -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+              "tests/$test.c" -o "build/host/$test" -lm
+          done
+          build/host/cf_update_hold_test
+          build/host/cf_drum_release_test
+          build/host/cf_drum_release_test mixed
+          build/host/cf_reset_report_test build/host/reset-report.syx
+          python3 tests/cf_reset_report_test.py build/host/reset-report.syx
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -fno-omit-frame-pointer -DEMU_WEB \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src tests/cf_flash_audio_test.c \
              -o build/host/cf_flash_audio_test -lm
@@ -153,6 +162,32 @@ jobs:
           cc -std=c11 -O1 -g -w -fsanitize=address,undefined -fno-omit-frame-pointer \
              tests/cf_usb_disconnect_test.c -o build/host/cf_usb_disconnect_test
           build/host/cf_usb_disconnect_test
+          for ota in 0 1; do
+            cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DFELUCCA_OTA="$ota" \
+               tests/usb_host_test.c -o build/host/usb_host_test
+            build/host/usb_host_test
+          done
+          cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB \
+             -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_usb_host_integration_test.c -o build/host/cf_usb_host_integration_test -lm
+          for scenario in ui direct shared roots keys gates; do
+            build/host/cf_usb_host_integration_test "$scenario"
+          done
+          python3 tests/ble_tests.py
+          cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined \
+             -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_ble_integration_test.c -o build/host/cf_ble_integration_test -lm
+          for scenario in direct roots keys ui storage; do
+            build/host/cf_ble_integration_test "$scenario"
+          done
+          cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined \
+             -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_ble_ui_test.c -o build/host/cf_ble_ui_test -lm
+          build/host/cf_ble_ui_test
+          for fixture in cf_ble_usb_bridge_test fm1_ble_power_test; do
+            cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined "tests/$fixture.c" -o "build/host/$fixture"
+            "build/host/$fixture"
+          done
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
              tests/cf_usb_audio_mix_test.c -o build/host/cf_usb_audio_mix_test -lm
@@ -162,6 +197,14 @@ jobs:
             done
           done
           build/host/cf_usb_audio_mix_test 30 48000 build/host/usb-allfx.wav allfx
+          cc -std=gnu11 -O1 -w -DEMU_WEB -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_reverb_worker_test.c -o build/host/cf_reverb_worker_test -lm
+          cc -std=gnu11 -O1 -w -DEMU_WEB -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_usb_dac_deadline_test.c -o build/host/cf_usb_dac_deadline_test -lm
+          build/host/cf_usb_dac_deadline_test
+          for mode in reference normal refused partial-snapshot partial-write; do
+            build/host/cf_reverb_worker_test "$mode" build/host/reverb-reference.pcm
+          done
           cc -std=gnu11 -O2 -w -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src -DEMU_WEB \
              -o build/host/cf_clock_test tests/cf_clock_test.c
           for scenario in transport acquisition locate rhythm recovery arp out count-in switch transfer restart; do

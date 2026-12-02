@@ -528,7 +528,59 @@ static void sq_pat_row(int y0)                   /* the patterns' letters and SO
     }
 }
 
+#define SQT_Y (VIEW_Y - 4)
+#define SQT_H 18
+#define SQT_PITCH 19
 #define SQT_W 104                                /* a track's strip; the picked track's row ends in its EDIT chip */
+/* Keep only the eleven background pixels hidden by each track cursor. */
+static struct {
+    uint8_t valid, pat, selected, mask, x[SQ_NTRK], under[SQ_NTRK][11];
+} sq_cursor __attribute__((section(".pool")));
+
+static int sq_cursor_x(const sq_pat_t *p, unsigned track, unsigned bar, unsigned tick, unsigned ticks)
+{
+    int width = SQT_W / (int)sq_len(p);
+    return 92 + ((int)sq_trk_bar(p, track, bar) - (int)sq_ts(p, track)) * width +
+           (int)(tick * (uint32_t)(width - 2) / ticks);
+}
+
+static int sq_cursor_clock(uint32_t *bar, uint32_t *tick, uint32_t *ticks)
+{
+    fm1_irq_off();
+    int matches = sqp.on && sqp.pat == squ.pat;
+    *bar = sqp.nbar; *tick = sqp.t; *ticks = sqp_bar_ticks();
+    fm1_irq_on();
+    return matches && *ticks && *tick < *ticks;
+}
+static void sq_cursor_paint(unsigned track, int x)
+{
+    int y = SQT_Y + (int)track*SQT_PITCH + 4;
+    for (int dy=0; dy<11; dy++) sq_cursor.under[track][dy] = fb[(y+dy)*FB_W+x];
+    sq_cursor.x[track] = (uint8_t)x;
+    sq_cursor.mask |= 1u << track;
+    fb_rect(x,y,1,11,FL_C(FL_R_SAND,0));
+}
+static void sq_cursor_update(void)
+{
+    if (!sq_cursor.valid || cu.scr != SCR_SQ || squ.pat != sq_cursor.pat ||
+        squ.trk != sq_cursor.selected || squ.help || squ.help_hold || squ.sel_down ||
+        cu.pop || cu.upd_left || fb_full) return;
+    uint32_t bar, tick, ticks;
+    if (!sq_cursor_clock(&bar,&tick,&ticks)) return;
+    const sq_pat_t *p = sq_cur();
+    int changed = 0;
+    for (unsigned r=0; r<SQ_NTRK; r++) {
+        if (!(sq_cursor.mask & (1u<<r))) continue;
+        int x = sq_cursor_x(p,r,bar,tick,ticks), old = sq_cursor.x[r];
+        if (x == old) continue;
+        int y = SQT_Y + (int)r*SQT_PITCH + 4;
+        for(int dy=0;dy<11;dy++) fb_pset(old,y+dy,sq_cursor.under[r][dy]);
+        sq_cursor_paint(r,x);
+        changed = 1;
+    }
+    if (changed) cf_present();
+}
+
 static void draw_sq_tracks(void)
 {
     const sq_pat_t *p = sq_cur();
@@ -546,14 +598,20 @@ static void draw_sq_tracks(void)
     }
     draw_head(t);
     sq_pat_row(HEAD_LINE);
+    sq_cursor.mask = 0;
+    uint32_t play_bar=cf_sn.sq_n, play_tick=cf_sn.sq_t, play_ticks=cf_sn.sq_bt;
+    if (sq_playing_here()) {
+        uint32_t bar,tick,ticks;
+        if (sq_cursor_clock(&bar,&tick,&ticks)) {play_bar=bar;play_tick=tick;play_ticks=ticks;}
+    }
     for (r = 0; r < SQ_NTRK; r++) {             /* four rows, 18 px, 1 apart (0.7: room for the caption under
                                                   * them); a muted track's dark */
-        int y = VIEW_Y - 4 + (int)r * 19, sel = r == squ.trk, mute = (p->mute >> r) & 1u, ym = y + 9;
+        int y = SQT_Y + (int)r * SQT_PITCH, sel = r == squ.trk, mute = (p->mute >> r) & 1u, ym = y + 9;
         int has = !sq_empty(p) && (r == SQ_DRUMS ? sq_drums(p) : r == SQ_BASS ? sq_own(p, SQ_BASS) :
                                    sq_count(p, r) > 0);   /* (Bass: by its window, as the playback follows the chords
                                                   * when it has nothing there: 0.7) */
         sq_ink_t k = r == SQ_DRUMS ? sq_lane_ink(0) : sq_root_ink(r == SQ_BASS ? 7u : r == SQ_LAYER ? 4u : 0u);
-        fb_rbox(6, y, 228, 18, 3, sel ? cf_panel(2) : FL_BG1);
+        fb_rbox(6, y, 228, SQT_H, 3, sel ? cf_panel(2) : FL_BG1);
         if (sel && squ.sel_down && !squ.cpy && sq_track_has(p, r)) {   /* SEL held: the row fills as the seconds go
                                                   * (then it clears) */
             uint32_t t = cu.now - squ.sel_down;
@@ -576,9 +634,8 @@ static void draw_sq_tracks(void)
         }
         sq_track_strip(p, r, 92, ym, SQT_W);
         if (sq_playing_here()) {                 /* (where the time is: in the track's own bars) */
-            int bw = SQT_W / (int)sq_len(p), tb = (int)sq_trk_bar(p, (uint32_t)r, cf_sn.sq_n);
-            fb_rect(92 + (tb - (int)sq_ts(p, (uint32_t)r)) * bw + (int)(cf_sn.sq_t * (uint32_t)(bw - 2) / cf_sn.sq_bt), ym - 5, 1, 11,
-                    FL_C(FL_R_SAND, 0));
+            int xplay = sq_cursor_x(p,r,play_bar,play_tick,play_ticks);
+            sq_cursor_paint(r,xplay);
         }
     }
     /* what the lower knob does here: the top bar has room for one hint (0.7, the owner's pick: a caption at the
@@ -798,19 +855,129 @@ static void draw_sq_help(void)
         draw_chip_text(18, Y_VIEW + 9 + i * 14, l[i], FL_INK);
 }
 
-static void draw_seq(void)
+/* Expand and dim in one pass. The centres of the four opaque timeline rows
+ * are drawn immediately afterwards. Their rounded edges and gaps still receive
+ * the original background. Only used with the full, aligned sequencer viewport. */
+static void sq_tracks_background(void)
 {
+    _Static_assert(FLW*2 == FB_W && FLH*2 == H_VIEW && !(Y_VIEW & 1) && FL_BG == 0,
+                   "sequencer viewport layout");
+    for (int j = 0; j < FLH; j++) {
+        FL_PAINT_YIELD();
+        int y = Y_VIEW + 2*j, dy = y - SQT_Y;
+        int covered = dy >= 0 && dy < SQ_NTRK*SQT_PITCH && dy % SQT_PITCH < SQT_H-1;
+        uint8_t *row = fb + y*FB_W;
+        const uint8_t *src = fl_px + j*FLW;
+        uint16_t changed = 0;
+        for (int i = 0; i < FLW; i += 2) {
+            if (covered && i == 6) i = 114;  /* native x=12..227 is opaque even at the corners */
+            uint32_t upper, lower, clear = 0;
+            uint32_t pixels = src[i] | (uint32_t)src[i+1] << 16;
+#if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+            pixels = __builtin_bswap32(pixels);
+#endif
+            __builtin_memcpy(&upper,row+2*i,4);
+            __builtin_memcpy(&lower,row+FB_W+2*i,4);
+            if (upper == pixels && !lower) continue;
+            __builtin_memcpy(row+2*i,&pixels,4);
+            __builtin_memcpy(row+FB_W+2*i,&clear,4);
+            changed |= 1u << ((2*i)/FB_TS);
+        }
+        fb_written[y/FB_TS] |= changed;
+    }
+}
+#if defined(FM1_HAVE_CPU1) && CF_CORE1
+/* The overview owns the lower panel for this frame. Retain a whole region
+ * only when all the controls that paint it have identical display values. */
+static struct {
+    cf_keycap_t keys[CF_NKEYS];
+    cf_knob_t knobs[4];
+    uint8_t valid, tint, accent, secondary, lit;
+} sq_panel_cache __attribute__((section(".pool")));
+
+static void sq_panel_controls(void)
+{
+    uint8_t tint = cf_panel(0), accent = C_ACC(0), secondary = C_SEC(1), lit = 0;
+    int valid = sq_panel_cache.valid && !fb_full && sq_panel_cache.tint == tint &&
+                sq_panel_cache.accent == accent && sq_panel_cache.secondary == secondary;
+    int keys_changed = !valid, knobs_changed = !valid;
+    for (int key = 0; key < CF_NKEYS; key++) {
+        cf_keycap_t cap = {0};
+        cap.style = KC_ROOT;
+        ui_keycap(key, &cap);
+        if (memcmp(&cap, &sq_panel_cache.keys[key], sizeof cap)) {
+            sq_panel_cache.keys[key] = cap;
+            keys_changed = 1;
+        }
+    }
+    for (int k = 0; k < 4; k++) {
+        cf_knob_t knob = {0};
+        knob.bar = -1;
+        ui_knob_info(k, &knob);
+        if (memcmp(&knob, &sq_panel_cache.knobs[k], sizeof knob)) {
+            sq_panel_cache.knobs[k] = knob;
+            knobs_changed = 1;
+        }
+        if (cu.knob_ms[k] && (int32_t)(cu.now - cu.knob_ms[k]) < 900) lit |= 1u << k;
+    }
+    if (keys_changed) draw_keys();
+    if (knobs_changed || lit != sq_panel_cache.lit) draw_knobs();
+    sq_panel_cache.tint = tint; sq_panel_cache.accent = accent;
+    sq_panel_cache.secondary = secondary; sq_panel_cache.lit = lit; sq_panel_cache.valid = 1;
+}
+static void sq_paint_background(uint32_t *audio_sequence)
+{
+    fm1_paint_audio = audio_sequence;
+    flora_render(&flo,&fl_cv);
+    while (!cf_home_controls_ready) fm1_paint_yield();
+    fm1_c1_memory_barrier();
+    sq_tracks_background();
+    fm1_paint_audio = 0;
+}
+static void sq_draw_controls(void)
+{
+    fb_unclip();
+    fb_rect(0, Y_VIEW + H_VIEW, FB_W, Y_KEYS - Y_VIEW - H_VIEW, FL_BG);
+    cf_ui_pump();
+    sq_panel_controls();
+    fb_clip(0,Y_VIEW,FB_W,Y_VIEW+H_VIEW);
+    fm1_c1_memory_barrier();
+    cf_home_controls_ready = 1;
+    fm1_c1_memory_barrier();
+}
+#endif
+static int draw_seq(void)
+{
+    int prepared = 0, controls_done = 0;
     if (cu.scr == SCR_SQED) {
         draw_sq_track();
     } else {
-        flora_render(&flo, &fl_cv);
-        draw_plant(Y_VIEW);
-        fb_veil(0, Y_VIEW, FB_W, H_VIEW, FL_BG);   /* (the plant faint: the picture leads) */
-        if (squ.pat == SQ_SONGPG)
-            draw_sq_song();
-        else
-            draw_sq_tracks();
+        int tracks = squ.pat != SQ_SONGPG;
+#if defined(FM1_HAVE_CPU1) && CF_CORE1
+        if (tracks && !cu.upd_left && cr_dualcore_active() && sqp.on &&
+            flo.species == FL_SP_PLANT && flo.backdrop == FL_BD_SCENE) {
+            uint32_t keys = cu.keys;
+            cf_home_controls_ready = 0;
+            prepared = fb_wait_job(sq_paint_background, 0, sq_draw_controls);
+            fb_worker_frame = prepared;
+            controls_done = prepared && keys == cu.keys;
+            if (!prepared) fb_touch(0,Y_VIEW,FB_W,Y_VIEW+H_VIEW);
+        }
+#endif
+        if (!prepared) {
+            flora_render(&flo, &fl_cv);
+            if (tracks) sq_tracks_background();
+            else {
+                draw_plant(Y_VIEW);
+                fb_veil(0, Y_VIEW, FB_W, H_VIEW, FL_BG);
+            }
+        }
+        if (tracks) draw_sq_tracks();
+        else draw_sq_song();
     }
-    if (squ.help || squ.help_hold)
-        draw_sq_help();
+    sq_cursor.valid = cu.scr == SCR_SQ && squ.pat < SQ_NPAT &&
+                      !squ.help && !squ.help_hold && !squ.sel_down && !cu.pop && !cu.upd_left;
+    sq_cursor.pat = squ.pat; sq_cursor.selected = squ.trk;
+    if (squ.help || squ.help_hold) draw_sq_help();
+    return controls_done;
 }

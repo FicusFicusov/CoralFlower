@@ -177,8 +177,9 @@ int main(int argc, char **argv)
         for(unsigned i=0;!fnor.suspended&&st_async_busy()&&i<1000;i++){advance_us(100);st_async_poll();}
         CHECK(fnor.suspended,"update fixture has a suspended NOR operation");
         setenv("EMU_STUB",!strcmp(argv[1],"restart-rom")?"0":"2",1);atexit(verify_restart);
-        fm1_in.buttons=(1u<<panel.btn[B_OCTDN])|(1u<<panel.btn[B_OCTUP])|(1u<<panel.btn[B_HOME]);
-        crb_upd.t0=fm1_ms-6000u;crb_upd.gone=0;cr_update_poll();
+        emu_hal.buttons=(1u<<panel.btn[B_OCTDN])|(1u<<panel.btn[B_OCTUP])|(1u<<panel.btn[B_HOME]);
+        uint32_t start=fm1_ms;
+        while (fm1_ms-start<6000u) { advance_us(1000u); cr_update_poll(); }
         CHECK(0,"update gesture reaches the stub");return 1;
     }
     autosave_controls(0); draw_rows=30; autosave_controls(1); draw_rows=0;

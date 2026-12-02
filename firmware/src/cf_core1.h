@@ -26,6 +26,22 @@ static struct {
 /* Defined after track_render_x. The drum part has private LFO/noise state and
  * cannot enter the FM/VA dispatcher. Core0 prepares its modulation first. */
 static void cf_c1_drum_render(void);
+#if CF_VLOAD
+/* Core 0 can render bass and layer during the chord/drum dispatch. Keep
+ * the current voice counts and the last measured price per active voice. */
+static struct {
+    uint32_t local_ticks, local_count, drum_count;
+    uint8_t active, rendered;
+} cf_neighbors;
+/* Whole tracks are assigned to each core using their measured render times.
+ * Only complete blocks publish prices to admission. */
+static struct {
+    uint32_t ticks[4], cost[4], count[4], lfo[4], mask;
+} cf_group __attribute__((section(".pool")));
+static uint8_t cf_group_valid;
+static uint32_t voice_count_part(const track_t *t);
+static void cf_render_neighbors(uint32_t n);
+#endif
 
 /* Shared by dispatch and admission for the next block. A zero last drum price
  * can mean that the previous block was serial, not that the next job is. */
@@ -81,16 +97,58 @@ static void cf_c1_voice_job(uint32_t unused)
 
 /* A contiguous split preserves voice order within each integer accumulator.
  * FM estimates use the already prepared operator plan; VA voices share a patch. */
+static uint32_t cf_c1_va_worker(uint32_t voices, int bundle)
+{
+    /* Minimizes max((voices - k) * unit, k * unit + drums), ties to core0.
+     * Whole drum units suffice: a fractional remainder breaks an existing
+     * tie toward core0, but cannot move an entire VA kernel onto it. */
+    uint32_t drums = !bundle ? 0u : cf_c1.unit_ticks ?
+        cf_c1.drum_estimate / cf_c1.unit_ticks : 2u;
+    return voices > drums ? (voices - drums) / 2u : 0u;
+}
+
 static uint32_t cf_c1_partition(void)
 {
     uint32_t i, k, total = 0, left = 0, best = 0, best_left = 0, imbalance = ~0u, cost[NVOICE];
-    int fm = ENGINES[cf_c1.t->engine] == &ENG_FM6;
-    for (i = 0; i < cf_c1.count; i++) {
-        cost[i] = 1;
-        if (fm) {
-            const fm6_voice_t *s = fm6_state(cf_c1.t, cf_c1.item[i].v);
-            for (k = 0; k < 6u; k++) cost[i] += (s->plan[k] & FM6_P_RUN) != 0;
+#if CF_VLOAD
+    if (cf_neighbors.active && cf_c1.drum_job) {
+        uint32_t locals = voice_count_part(&trk[1]) + voice_count_part(&trk[2]);
+        uint32_t drums = voice_count_part(&trk[DRUM_PART0]);
+        uint32_t local = cf_neighbors.local_count ? cf_neighbors.local_ticks / cf_neighbors.local_count * locals : 0;
+        uint32_t remote = cf_neighbors.drum_count ? cf_c1.drum_estimate / cf_neighbors.drum_count * drums : 0;
+        uint32_t unit = cf_c1.unit_ticks ? cf_c1.unit_ticks : 1u;
+        cf_neighbors.local_count = locals;
+        cf_neighbors.drum_count = drums;
+        for (i = 0; i < cf_c1.count; i++) {
+            uint32_t units = 1u;
+            if (cf_c1.t->engine == ENGI_FM6) {
+                const fm6_voice_t *v = fm6_state(cf_c1.t, cf_c1.item[i].v);
+                for (k = 0; k < 6u; k++) units += !!(v->plan[k] & FM6_P_RUN);
+            }
+            cost[i] = units;
+            total += units;
         }
+        for (i = 0; i <= cf_c1.count; i++) {
+            uint32_t a = remote + left * unit, b = local + (total - left) * unit;
+            uint32_t distance = a > b ? a - b : b - a;
+            if (distance < imbalance) { best = i; best_left = left; imbalance = distance; }
+            if (i < cf_c1.count) left += cost[i];
+        }
+        cf_c1.units0 = total - best_left;
+        cf_c1.units1 = best_left;
+        return best;
+    }
+#endif
+    if (ENGINES[cf_c1.t->engine] == &ENG_VA) {
+        uint32_t worker = cf_c1_va_worker(cf_c1.count, cf_c1.drum_job);
+        cf_c1.units0 = cf_c1.count - worker;
+        cf_c1.units1 = worker;
+        return worker;
+    }
+    for (i = 0; i < cf_c1.count; i++) {
+        const fm6_voice_t *s = fm6_state(cf_c1.t, cf_c1.item[i].v);
+        cost[i] = 1;
+        for (k = 0; k < 6u; k++) cost[i] += (s->plan[k] & FM6_P_RUN) != 0;
         total += cost[i];
     }
     /* Convert the last measured drum work into voice-work units. Until there
@@ -147,6 +205,9 @@ static void cf_c1_render(int32_t *mid, int32_t *side, uint8_t *side_on)
             cf_c1.drum_armed = 0;
         }
     }
+#if CF_KICK_TRACE
+    if (cfk.state == 1u) cfk.block_layout |= posted ? (4u | (cf_c1.drum_job ? 16u : 0u)) : 8u;
+#endif
     if (!posted) cf_c1.first = cf_c1.drum_job = 0;
     main_start = cf_c1_cpu_ticks();
     for (i = cf_c1.first; i < cf_c1.count; i++)
@@ -155,6 +216,9 @@ static void cf_c1_render(int32_t *mid, int32_t *side, uint8_t *side_on)
     cf_c1.main_total += main_ticks;
     cf_c1.voices0 += cf_c1.count - cf_c1.first;
     if (!posted) return;
+#if CF_VLOAD
+    if (cf_neighbors.active) cf_render_neighbors(cf_c1.frames);
+#endif
     wait_start = cf_c1_cpu_ticks();
     if (cr_c1_wait()) {
         /* The worker is held before returning. Its partly advanced states must
@@ -162,6 +226,12 @@ static void cf_c1_render(int32_t *mid, int32_t *side, uint8_t *side_on)
          * those same voices continue serially next block, with a gain ramp. */
         cf_c1.inflight = 0;
         cf_c1.faults++;
+#if CF_KICK_TRACE
+        if (cfk.state == 1u) {
+            cfk.block_layout |= 32u;
+            if (cf_c1.drum_job) cfk_drop_drum_probe();
+        }
+#endif
         if (cf_c1.drum_job) {
             for (i = 0; i < cf_c1.frames; i++) cf_c1.drum_mid[i] = 0;
             cf_c1.drum_nr = 0;

@@ -79,7 +79,7 @@ static void panel_setup(void) { cf_message("Calibration: default panel"); }
 #ifndef CRB_STUB_VER
 #ifdef FM1_HAVE_STUB
 #define CRB_STUB_VER() (fm1_stub_word(1) >> 16 == 0x5342u ? (fm1_stub_word(1) >> 8) & 0xFFu : 0u)
-#define CRB_STUB_GO(w) do { bootguard.pending = 0; usb_detach(); fm1_delay_ms(30); fm1_stub_request(w); } while (0)
+#define CRB_STUB_GO(w) do { bootguard_intentional(&bootguard); usb_detach(); fm1_delay_ms(30); fm1_stub_request(w); } while (0)
 #else
 #define CRB_STUB_VER() 0u
 #define CRB_STUB_GO(w) ((void)(w))
@@ -97,12 +97,40 @@ static void panel_setup(void) { cf_message("Calibration: default panel"); }
 #endif
 #define CRB_UPD_SHOW_MS 2000u
 #define CRB_UPD_GO_MS 5000u
-static struct { uint32_t t0; uint8_t left, gone; } crb_upd;
+/* A slow synchronous save can leave several seconds between UI polls. Count
+ * from observing the complete chord and restart after a blind interval or a
+ * fresh scanner press, even if its release happened between two UI polls. */
+#define CRB_UPD_MAX_GAP_MS 500u
+static struct {
+    uint32_t start_ms, last_ms, press_ticks[3];
+    uint8_t tracking, left, gone;
+} crb_upd;
 static void cr_update_poll(void)
 {
-    uint32_t all = (1u << panel.btn[B_OCTDN]) | (1u << panel.btn[B_OCTUP]) | (1u << panel.btn[B_HOME]);
-    uint32_t held = fm1_ms - crb_upd.t0, stub = CRB_STUB_VER() >= 2u;
-    if ((fm1_in.buttons & all) != all) {
+    uint32_t dn = panel.btn[B_OCTDN], up = panel.btn[B_OCTUP], home = panel.btn[B_HOME];
+    uint32_t all = (1u << dn) | (1u << up) | (1u << home);
+    uint32_t held = 0, stub = CRB_STUB_VER() >= 2u;
+    if ((fm1_in.buttons & all) == all) {
+        fm1_irq_off();
+        uint32_t now = fm1_ms;
+        uint32_t presses[] = {CF_BTN_T0(dn), CF_BTN_T0(up), CF_BTN_T0(home)};
+        int down = (fm1_in.buttons & all) == all;
+        fm1_irq_on();
+        if (down) {
+            /* A button can predate the chord by a full hardware timer cycle.
+             * Only a changed scanner timestamp means it was pressed again. */
+            if (!crb_upd.tracking || now - crb_upd.last_ms > CRB_UPD_MAX_GAP_MS ||
+                memcmp(presses, crb_upd.press_ticks, sizeof presses))
+                crb_upd.start_ms = now;
+            else
+                held = now - crb_upd.start_ms;
+            memcpy(crb_upd.press_ticks, presses, sizeof presses);
+            crb_upd.last_ms = now;
+        }
+        crb_upd.tracking = (uint8_t)down;
+    } else
+        crb_upd.tracking = 0;
+    if (held <= CRB_UPD_SHOW_MS) {
         if (crb_upd.left) {
             crb_upd.left = 0;
             cu.upd_left = 0;
@@ -110,11 +138,11 @@ static void cr_update_poll(void)
             ui.force = 1;
             cf_message(stub ? "update cancelled" : "USB boot cancelled");
         }
-        crb_upd.gone = 0;
-        crb_upd.t0 = fm1_ms;
+        if (!crb_upd.tracking)
+            crb_upd.gone = 0;
         return;
     }
-    if (crb_upd.gone || held <= CRB_UPD_SHOW_MS)
+    if (crb_upd.gone)
         return;
     if (held < CRB_UPD_GO_MS) {                      /* 3, 2, 1 */
         uint32_t left = (CRB_UPD_GO_MS - held + 999u) / 1000u;
@@ -152,8 +180,10 @@ static void ui_input(void)
 }
 static void ui_leds(void)
 {
-    if (cu.booted)
+    if (cu.booted) {
+        if (!ui.force) sq_cursor_update();
         cf_ui_frame();
+    }
 }
 static void ui_draw(void)
 {

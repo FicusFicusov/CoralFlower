@@ -21,7 +21,10 @@ def run_variant(out, name, sources):
     source = sources['voice.c']
     start = source.index('#define VL_HALF_US')
     end = source.index('/* voices the engine may use', start)
-    functions = '#if CF_VLOAD\n' + source[start:end]
+    worker_source = sources['cf_core1.h']
+    worker = worker_source[worker_source.index('static uint32_t cf_c1_va_worker('):
+                           worker_source.index('static uint32_t cf_c1_partition(')]
+    functions = '#if CF_VLOAD\n' + worker + source[start:end]
     start = source.index('#if CF_VLOAD\n', source.index('static int voice_tail_yield'))
     end = source.index('/* the held voice a fifth', start)
     (folder / 'budget_functions.inc').write_text(functions + source[start:end] + '\n#endif\n')
@@ -55,7 +58,7 @@ def main():
     args = parser.parse_args()
     out = args.out.resolve()
     sources = {name: (ROOT / 'firmware/src' / name).read_text()
-               for name in ('voice.c', 'audio.c', 'coralflower.c', 'fx.c')}
+               for name in ('voice.c', 'audio.c', 'coralflower.c', 'fx.c', 'cf_core1.h')}
     results = [run_variant(out, 'production', sources)]
     if args.mutants:
         mutations = (
@@ -79,12 +82,12 @@ def main():
              'vl_parallel[p].worker_ticks += worker_ticks;',
              'vl_parallel[p].worker_ticks += worker_ticks + drum_ticks;'),
             ('assume-unrealized-split',
-             'uint32_t main = voices - k, worker = k + extra;',
-             'uint32_t main = (voices - k) * kernel, worker = k * kernel + drums;'),
+             'uint32_t first = cf_c1_va_worker(voices, bundle);',
+             'uint32_t first = voices * kernel > drums ? (voices * kernel - drums) / (2u * kernel) : 0u;'),
             ('mix-drum-attribution',
              'if (vl_parallel[p].bundle_blocks && vl_parallel[p].plain_blocks)', 'if (0)'),
-            ('forget-prospective-bundle', 'uint32_t extra = !bundle ? 0u',
-             'uint32_t extra = !drums ? 0u'),
+            ('forget-prospective-bundle', 'cf_c1_va_worker(voices, bundle)',
+             'cf_c1_va_worker(voices, drums != 0)'),
         )
         for name, original, broken in mutations:
             assert sources['voice.c'].count(original) == 1, f'mutation target changed: {name}'

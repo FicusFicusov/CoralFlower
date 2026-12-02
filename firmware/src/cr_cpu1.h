@@ -72,9 +72,8 @@ typedef struct {
     uint32_t lat_on, lat_tb, lat_min, lat_n;   /* the boundary estimate (cr_prof_entry) */
     uint32_t lat;                    /* this half's lag behind its boundary */
     uint32_t pk_lat, pk_wall, pk_t5; /* the largest lag, whole half (TIMER5 nested in it) and TIMER5 nested in one half */
-    uint32_t stale;                  /* halves in which the DAC played something old: a boundary nobody served (the
-                                      * ISR more than a half behind) or a half finished after the DAC had reached
-                                      * its last block. THE AUDIBLE ONES; a half that is merely late is not */
+    uint32_t stale;                  /* missed estimated DMA boundaries, plus halves in which a block could reach
+                                      * the DAC before publication. The counter observes scheduling only. */
     uint32_t t5_last, pk_t5gap, pk_t5pc;   /* TIMER5's largest gap between two entries (100 us when nothing masks
                                       * the interrupts) and where it came back to after it (main.c) */
 } cr_dbg_t;
@@ -86,6 +85,9 @@ static const char *const CRP_NAME[CRP_N] = {"tick", "part0", "part1", "fx", "mas
 static const char *const CRX_NAME[CRX_N] = {"down", "delay", "reverb", "up"};
 
 #if CR_CPU1
+#ifdef CF_UNIT
+#define CF_PROFILE_DMA_BLOCKS 1     /* audio.c times each publication into the DMA ring */
+#endif
 /* ------------------------------------------------ the platform: the core and the clock --- */
 #ifdef FM1_HAVE_CPU1                 /* the device (hal/fm1_cpu1.h, included before core.h by choralroot.c) */
 #define CR_PROF_PER_US FM1_TICKS_PER_US   /* TIMER4 ticks (24 MHz) */
@@ -235,9 +237,9 @@ static int cr_c1_wait(void)
     }
     return rc;
 }
-/* this block: part 1 renders as core 1's job (its own scratch where an engine has shared scratch: fm6_core.c) */
+/* Worker part mask. Jobs on each core use their own FM scratch. */
 static volatile uint8_t cr_c1_split;
-#define CR_C1_IDX(t) (cr_c1_split && (t) == &trk[1])
+#define CR_C1_IDX(t) ((cr_c1_split >> (uint32_t)((t) - trk)) & 1u)
 #define CR_PROF_START() do { if (cr_dbg.prof_on) cr_dbg.mark = cr_prof_now(); } while (0)
 #define CR_PROF_SKIP() do { if (cr_dbg.prof_on) cr_dbg.mark = cr_prof_now(); } while (0)   /* (not counted) */
 #define CR_PROF(k) do { if (cr_dbg.prof_on) { uint32_t t_ = cr_prof_now(); cr_dbg.cur[k] += cr_prof_less(t_ - cr_dbg.mark); \
@@ -366,10 +368,14 @@ static void cr_prof_whole(uint32_t us, int late, uint32_t all, uint32_t t5, uint
         cr_dbg.pk_wall = all;
     if (t5 > cr_dbg.pk_t5)
         cr_dbg.pk_t5 = t5;
+#ifdef CF_PROFILE_DMA_BLOCKS
+    (void)per;
+#else
     /* the DAC needs block k of the four at the next boundary + k quarters of a half, and block k is written by
      * lat + (k + 1) quarters of `all`: both straight lines in k, so the first and the last block decide */
     if (cr_dbg.lat + all / 4u > per || cr_dbg.lat + all > per + per / 4u * 3u)
         cr_dbg.stale++;
+#endif
     cr_dbg.pk_n++;
     if (late) {
         for (k = 1; k < CRP_N; k++)

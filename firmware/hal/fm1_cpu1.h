@@ -51,6 +51,7 @@
 #ifndef FM1_C1_SYNC
 #define FM1_C1_SYNC() __asm__ volatile("csync" ::: "memory")
 #endif
+static inline void fm1_c1_memory_barrier(void) { FM1_C1_SYNC(); }
 #ifndef FM1_C1_TEXT
 #define FM1_C1_TEXT __attribute__((section(".c1_text")))
 #endif
@@ -135,6 +136,30 @@ static uint8_t fm1_c1_on;                       /* started and answering: core 0
 static struct { volatile uint32_t count; uint32_t echoes, cpu, dbg, emu, pc, rets; } fm1_c1_fault;
 static volatile uint32_t fm1_c1_stalls;         /* jobs not done in 8 ms */
 
+/* The UI owns one frame until its synchronous wait completes. The two
+ * sequences are independent: an audio ISR may post at any paint boundary. */
+typedef void (*fm1_frame_fn)(uint32_t *);
+static struct {
+    fm1_frame_fn volatile paint;
+    volatile uint32_t request, check, finished;
+} fm1_frame;
+static uint32_t fm1_frame_begin(fm1_frame_fn fn)
+{
+    uint32_t request = fm1_frame.finished + 1u;
+    fm1_frame.paint = fn;
+    fm1_frame.check = FM1_C1_CHECK(fn, 0x475846u, request);
+    FM1_C1_SYNC();
+    fm1_frame.request = request;
+    FM1_C1_SYNC();
+    return request;
+}
+static uint32_t *fm1_paint_audio;
+static inline void fm1_paint_yield(void)
+{
+    uint32_t *seq = fm1_paint_audio;
+    if (seq && fm1_c1_job != *seq) (void)fm1_c1_poll(seq);
+}
+
 void fm1_c1_main(void);
 void FM1_C1_TEXT __attribute__((noreturn, used)) fm1_c1_main(void)
 {
@@ -142,8 +167,21 @@ void FM1_C1_TEXT __attribute__((noreturn, used)) fm1_c1_main(void)
     fm1_c1_trace = 0xC1000002;
     fm1_c1_alive = 1;
     FM1_C1_SYNC();
-    for (;;)
-        (void)fm1_c1_poll(&done);
+    uint32_t frames = fm1_frame.finished;
+    for (;;) {
+        if (fm1_c1_poll(&done)) continue;
+        uint32_t req = fm1_frame.request;
+        if (req == frames + 1u) {
+            FM1_C1_SYNC();
+            fm1_frame_fn paint = fm1_frame.paint;
+            if (paint && fm1_frame.check == FM1_C1_CHECK(paint, 0x475846u, req)) {
+                paint(&done);
+                FM1_C1_SYNC();
+                fm1_frame.finished = frames = req;
+                FM1_C1_SYNC();
+            }
+        }
+    }
 }
 
 static void fm1_cpu1_hold(void)

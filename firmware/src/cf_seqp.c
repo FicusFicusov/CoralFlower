@@ -356,6 +356,9 @@ static void sqp_fire(const sq_pat_t *p, uint32_t tk, uint32_t u)
                     continue;
                 }
                 sqp_lane_kit(l, p->dkit[l], p->dlev[l]);   /* (its kit, its level) */
+#if CF_KICK_TRACE
+                if (cfk.state == 1u && SQ_LANE_NOTE[l] == cfk.target) cfk_request();
+#endif
                 trk_note_on(&trk[CF_PART_DRUM], SQ_LANE_NOTE[l], 100);
                 cfp_midi(0x90u, cfp_ch(CF_PART_DRUM), SQ_LANE_NOTE[l], 100);
                 sqp.doff |= (uint16_t)(1u << l);

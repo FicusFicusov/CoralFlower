@@ -1206,7 +1206,7 @@ static void mix_parts_split(uint32_t n)
     mod_begin(t1);
     c1_lfo[1] = mulq15(t1->lfo_val, t1->lfo_fade);
     track_lfo_tick(t1);
-    cr_c1_split = 1;
+    cr_c1_split = 2u;
     ran = cr_c1_check() && cr_c1_run(c1_part1_job, n);   /* (a second misread, a fault: given up) */
     CR_PROF_SKIP();                                     /* (the host's stub ran it here: counted as part1) */
     nr0 = track_render_x(t0, part_buf, part_side, &part_side_on, n, &c1_lfo[0]);
@@ -1243,6 +1243,329 @@ static __attribute__((noinline)) void perf_master(int32_t *out, uint32_t n)
     }
     master_block(out, n);                               /* (Options > Output is ChoralRoot's, which has no FX layer) */
 }
+#endif
+
+#if CF_CORE1 && CF_VLOAD
+/* Overlap the FM chord or the drum kit with the other parts. Each part has
+ * its own dry buffers. Only core0 updates the mix and the master effects. */
+static struct {
+    /* All dry parts have reached the mix before the reverb is submitted.
+     * cv_job joins before these arrays receive the next block. */
+    union {
+        int32_t mid[MIX_NPART][CTL];
+        struct {
+            int32_t input[CTL / 2u], decay;
+            uint8_t before[(MIX_NPART * CTL - CTL / 2u - 1u) * sizeof(int32_t)];
+        } reverb;
+    };
+    union {
+        int32_t side[MIX_NPART][CTL];
+        int16_t reverb_cells[MIX_NPART * CTL * 2u];
+    };
+    uint32_t voices[MIX_NPART], cost[MIX_NPART], worker_ticks, worker;
+    uint8_t stereo[MIX_NPART];
+    int32_t chord_lfo;
+} cf_part_mix __attribute__((section(".pool")));
+
+static void cf_render_part(uint32_t p, uint32_t n)
+{
+    cf_part_mix.voices[p] = track_render_block(&trk[p], cf_part_mix.mid[p], cf_part_mix.side[p],
+        &cf_part_mix.stereo[p], n, p == 0 ? &cf_part_mix.chord_lfo : 0, p == 0);
+}
+
+static void cf_render_part_job(uint32_t n)
+{
+    uint32_t start = cf_c1_worker_ticks();
+    cf_render_part(cf_part_mix.worker, n);
+    cf_part_mix.worker_ticks = cf_c1_worker_ticks() - start;
+}
+
+static void cf_mix_rendered_part(uint32_t p, uint32_t n)
+{
+    uint32_t start = cf_c1_cpu_ticks();
+    mix_part_out(&trk[p], cf_part_mix.mid[p], cf_part_mix.side[p], cf_part_mix.stereo[p], cf_part_mix.voices[p], n);
+    vl_ticks[p] += cf_c1_cpu_ticks() - start;
+}
+
+static void cf_prepare_chord(track_t *chord, uint32_t worker)
+{
+    uint32_t start = cf_c1_cpu_ticks();
+    mod_begin(chord);
+    cf_part_mix.chord_lfo = mulq15(chord->lfo_val, chord->lfo_fade);
+    track_lfo_tick(chord);
+    if (chord->engine == ENGI_VA) {
+        va_block(chord);
+    } else if (worker == 0) {
+        fm6_block(chord);
+    } else if (FM6P(chord)) {
+        fm6_sync(chord, 0);
+    }
+    vl_ticks[0] += cf_c1_cpu_ticks() - start;
+}
+
+static void cf_render_neighbors(uint32_t n)
+{
+    uint32_t start = cf_c1_cpu_ticks();
+    for (uint32_t p = 1; p <= 2; p++) {
+        uint32_t at = cf_c1_cpu_ticks();
+        mod_begin(&trk[p]);
+        cf_render_part(p, n);
+        cf_part_mix.cost[p] = cf_c1_cpu_ticks() - at;
+        vl_part(&trk[p], cf_part_mix.cost[p]);
+        if (trk[p].engine == ENGI_VA) vl_parallel[p].invalid = 1;
+    }
+    cf_neighbors.local_ticks = cf_c1_cpu_ticks() - start;
+    cf_neighbors.rendered = 1;
+}
+
+/* The worker and core 0 write disjoint voice states. Join before the chord's
+ * post filter and restore the original order of the four mix inserts. */
+static void cf_mix_voice_groups(uint32_t n)
+{
+    uint32_t at = cf_c1_cpu_ticks();
+    uint32_t main_ticks = cf_c1.main_total, waits = cf_c1.wait_total;
+    uint32_t busy = cf_c1.busy_total, drums = cf_c1.drum_total, bundles = cf_c1.bundle_total;
+    uint32_t voices0 = cf_c1.voices0, voices1 = cf_c1.voices1;
+    cf_neighbors.active = 1;
+    cf_neighbors.rendered = 0;
+    mod_begin(&trk[0]);
+    cf_part_mix.voices[0] = track_render_x(&trk[0], cf_part_mix.mid[0], cf_part_mix.side[0],
+                                           &cf_part_mix.stereo[0], n, 0);
+    cf_neighbors.active = 0;
+    uint32_t ticks = cf_c1_cpu_ticks() - at;
+    if (cf_neighbors.rendered) ticks -= cf_neighbors.local_ticks;
+    vl_part(&trk[0], ticks);
+    uint32_t drum_ticks = cf_c1.drum_total - drums;
+    vl_parallel_part(&trk[0], ticks, cf_c1.main_total - main_ticks, cf_c1.wait_total - waits,
+        cf_c1.busy_total - busy - drum_ticks, cf_c1.voices0 - voices0, cf_c1.voices1 - voices1,
+        drum_ticks, cf_c1.bundle_total - bundles);
+    if (!cf_neighbors.rendered) {
+        cr_c1_split = 1;  /* render locally after a refused post */
+        cf_render_neighbors(n);
+        cr_c1_split = 0;
+    }
+    for (uint32_t p = 0; p < 3; p++) cf_mix_rendered_part(p, n);
+    at = cf_c1_cpu_ticks();
+    mix_part(&trk[DRUM_PART0], n);
+    vl_part(&trk[DRUM_PART0], cf_c1_cpu_ticks() - at);
+}
+
+#ifndef CF_WHOLE_PARTS
+#define CF_WHOLE_PARTS 1
+#endif
+static void cf_group_part(uint32_t p, uint32_t n, int worker)
+{
+    uint32_t begin = worker ? cf_c1_worker_ticks() : cf_c1_cpu_ticks();
+    cf_part_mix.voices[p] = track_render_block(&trk[p], cf_part_mix.mid[p], cf_part_mix.side[p],
+        &cf_part_mix.stereo[p], n, (const int32_t *)&cf_group.lfo[p], 0);
+    cf_group.ticks[p] = (worker ? cf_c1_worker_ticks() : cf_c1_cpu_ticks()) - begin;
+}
+static void cf_group_job(uint32_t n)
+{
+    for (uint32_t p = 0; p < MIX_NPART; ++p)
+        if (cf_group.mask & (1u << p)) cf_group_part(p, n, 1);
+}
+static int cf_group_mix(uint32_t n)
+{
+    uint32_t expected[4], total = 0, voices[4], best = 1, difference = ~0u;
+    for (uint32_t p = 0; p < MIX_NPART; p++) {
+        track_t *t = &trk[p];
+        if ((t->xf_on && t->xf) || (p < 3 && t->engine != ENGI_FM6 && t->engine != ENGI_VA)) {
+            cf_group_valid = 0;
+            return 0;
+        }
+        voices[p] = voice_count_part(t);
+        expected[p] = cf_group_valid && cf_group.count[p] && voices[p] ?
+            cf_group.cost[p] / cf_group.count[p] * voices[p] :
+            (voices[p] + 1u) * (t->engine==ENGI_VA ? 3u : 2u) * FM1_TICKS_PER_US * 8u;
+        total += expected[p];
+    }
+    /* Core 0 also runs interrupts and the mixer. Select a complete partition
+     * using the last measured kernel times, biased by the measured IRQ share. */
+    uint32_t extra = cf_c1.irq_us * FM1_TICKS_PER_US / (HALF_FRAMES / CTL);
+    for (uint32_t p=0; p<MIX_NPART; p++) {
+        for (uint32_t kit=0; kit<=(p!=DRUM_PART0); kit++) {
+            uint32_t mask = (1u<<p) | (kit ? 1u<<DRUM_PART0 : 0u);
+            uint32_t remote = expected[p] + (kit ? expected[DRUM_PART0] : 0u);
+            /* The complementary assignment costs the same amount of DSP.
+             * Give the heavier side to the core that does not service IRQs. */
+            if (remote < total - remote) {
+                remote = total - remote;
+                mask ^= (1u << MIX_NPART) - 1u;
+            }
+            uint32_t local = total - remote + extra;
+            uint32_t diff = local > remote ? local-remote : remote-local;
+            if (diff < difference) {difference=diff;best=mask;}
+        }
+    }
+    /* Keep shared modulation draws in track order. Each owner advances its
+     * private engine controllers and envelopes inside track_render_block. */
+    for (uint32_t p=0; p<MIX_NPART; p++) {
+        track_t *t=&trk[p];
+        mod_begin(t);
+        cf_group.lfo[p]=mulq15(t->lfo_val,t->lfo_fade);
+        track_lfo_tick(t);
+    }
+    cf_group.mask=best;
+    cr_c1_split=best;
+    cf_c1.inflight=1;
+    cf_c1.drum_armed=0;
+    int posted=cr_c1_run(cf_group_job,n);
+    for (uint32_t p=0;p<MIX_NPART;p++) if (!posted || !(best & (1u<<p))) cf_group_part(p,n,0);
+    /* Sample at low duty to keep the ordinary kernel's cost unchanged. */
+    int sample = posted && !(cf_c1.jobs & 15u);
+    uint32_t at_join = sample ? cf_c1_cpu_ticks() : 0;
+    int fault=posted && cr_c1_wait();
+    if (sample && !fault) {
+        uint32_t waited = cf_c1_cpu_ticks() - at_join;
+        uint32_t worked = 0;
+        for (uint32_t p = 0; p < MIX_NPART; p++)
+            if (best & (1u << p)) worked += cf_group.ticks[p];
+        cf_c1.wait_total += waited;
+        cf_c1.busy_total += worked;
+        if (waited > cf_c1.wait_max) cf_c1.wait_max = waited;
+    }
+    cf_c1.inflight=0;cr_c1_split=0;
+    for (uint32_t p=0;p<MIX_NPART;p++) {
+        if (fault && (best & (1u<<p))) {
+            cf_part_mix.voices[p]=0;cf_part_mix.stereo[p]=0;
+            if(trk[p].engine==ENGI_FM6 && FM6P(&trk[p])) FM6P(&trk[p])->dc_x1=FM6P(&trk[p])->dc_y1=0;
+        }
+        cf_group.cost[p]=cf_group_valid && cf_group.count[p]==voices[p] ?
+            (cf_group.cost[p]*3u+cf_group.ticks[p])/4u : cf_group.ticks[p];
+        if (posted && !fault) {
+            if (best & (1u << p)) cf_c1.voices1 += cf_part_mix.voices[p];
+            else cf_c1.voices0 += cf_part_mix.voices[p];
+        }
+        cf_group.count[p]=voices[p];
+        vl_part(&trk[p],cf_group.ticks[p]);
+        cf_mix_rendered_part(p,n);
+    }
+    cf_group_valid=posted && !fault;
+    if(cf_group_valid){cr_dbg.c1_jobs++;cf_c1.jobs++;}
+    return 1;
+}
+
+static int cf_mix_chord_and_layer(uint32_t n)
+{
+    track_t *chord = &trk[0], *layer = &trk[2];
+    cf_neighbors.rendered = 0;
+    if (CF_WHOLE_PARTS && cr_dualcore_active() && cf_c1.drum_armed && cr_c1_check() && cf_group_mix(n)) return 1;
+    cf_group_valid = 0;
+    int va_chord = chord->engine == ENGI_VA;
+    if ((!va_chord && chord->engine != ENGI_FM6) ||
+        (layer->engine != ENGI_VA && layer->engine != ENGI_FM6) || !cf_c1.drum_armed ||
+        (chord->xf_on && chord->xf) || (layer->xf_on && layer->xf) || !cr_dualcore_active() ||
+        !voice_count_part(layer) || !cr_c1_check())
+        return 0;
+
+    if (voice_count_part(chord) >= 2u && !(trk[1].xf_on && trk[1].xf)) {
+        cf_mix_voice_groups(n);
+        return 1;
+    }
+    /* The other core takes the longer of the chord and drums. The layer and
+     * bass can then overlap with it. Compare full kernels, never exposed wait. */
+    uint32_t worker = cf_part_mix.worker_ticks && cf_part_mix.cost[DRUM_PART0] > cf_part_mix.cost[0] ? DRUM_PART0 : 0;
+#if CF_KICK_TRACE
+    if (cfk.state == 1u) {
+        cfk.predicted[0] = cf_part_mix.cost[0] / FM1_TICKS_PER_US;
+        cfk.predicted[1] = cf_part_mix.cost[DRUM_PART0] / FM1_TICKS_PER_US;
+    }
+#endif
+    cf_part_mix.worker = worker;
+    CR_PROF(CRP_FX);
+    /* Commit patch edits before dispatch, including a refused or faulted job.
+     * The FM controller and ghost voices can overlap the private drum kit. */
+    cf_prepare_chord(chord, worker);
+    uint32_t start = cf_c1_cpu_ticks();
+    CR_PROF(CRP_PART0);
+    if (worker == DRUM_PART0) mod_begin(&trk[worker]);   /* the drum kit's LFO and noise are private */
+    cr_c1_split = 1u << worker;
+    cf_c1.drum_armed = 0;
+    cf_c1.inflight = 1;
+    int posted = cr_c1_run(cf_render_part_job, n);
+#if CF_KICK_TRACE
+    if (cfk.state == 1u) cfk.block_layout |= posted ? (worker == 0 ? 1u : 2u) : 8u;
+#endif
+    if (!posted) {
+        cf_c1.inflight = 0;
+        cf_render_part(worker, n);
+    }
+    uint32_t exposed = cf_c1_cpu_ticks() - start;
+    CR_PROF(worker == 0 ? CRP_PART0 : CRP_FX);
+    if (worker != 0 && !va_chord && FM6P(chord)) {
+        start = cf_c1_cpu_ticks();
+        fm6_ctl_block(chord, fm6_ed(chord));
+        vl_ticks[0] += cf_c1_cpu_ticks() - start;
+    }
+    for (uint32_t p = 0; p < MIX_NPART; p++) {
+        if (p == worker) continue;
+        start = cf_c1_cpu_ticks();
+        if (p) mod_begin(&trk[p]);
+        cf_render_part(p, n);
+        cf_part_mix.cost[p] = cf_c1_cpu_ticks() - start;
+        vl_part(&trk[p], cf_part_mix.cost[p]);
+        if (trk[p].engine == ENGI_VA) vl_parallel[p].invalid = 1;
+        CR_PROF(p == 0 ? CRP_PART0 : p == 1 ? CRP_PART1 : CRP_FX);
+        /* Each insert and meter belongs to its part. Only core0 adds to the
+         * integer mix and send buses; all parts still precede the master FX. */
+        cf_mix_rendered_part(p, n);
+        CR_PROF(CRP_FX);
+    }
+    if (posted) {
+        start = cf_c1_cpu_ticks();
+        int fault = cr_c1_wait();
+        uint32_t waited = cf_c1_cpu_ticks() - start;
+        CR_PROF(CRP_WAIT);
+        exposed += waited;
+        cf_c1.wait_total += waited;
+        if (waited > cf_c1.wait_max) cf_c1.wait_max = waited;
+        if (fault) {
+            /* Its partly advanced voices must never render twice in a block. */
+#if CF_KICK_TRACE
+            if (cfk.state == 1u) {
+                cfk.block_layout |= 32u;
+                if (worker == DRUM_PART0) cfk_drop_drum_probe();
+            }
+#endif
+            cf_c1.faults++;
+            cf_part_mix.voices[worker] = cf_part_mix.stereo[worker] = 0;
+            for (uint32_t i = 0; i < n; i++) cf_part_mix.mid[worker][i] = 0;
+            for (uint32_t i = 0; i < NVOICE; i++) trk[worker].v[i].env_out = 0;
+            if (worker == 0 && !va_chord && FM6P(chord)) {
+                FM6P(chord)->pt.pok = 0;
+                FM6P(chord)->dc_x1 = FM6P(chord)->dc_y1 = 0;
+            }
+        } else {
+            cr_dbg.c1_jobs++;
+            cf_c1.jobs++;
+            cf_part_mix.cost[worker] = cf_part_mix.worker_ticks;
+#if CF_KICK_TRACE
+            if (cfk.state == 1u) {
+                cfk.prices[0] = cfk.predicted[0]; cfk.prices[1] = cfk.predicted[1];
+                cfk.prices[2] = cf_part_mix.cost[0] / FM1_TICKS_PER_US;
+                cfk.prices[3] = cf_part_mix.cost[DRUM_PART0] / FM1_TICKS_PER_US;
+                cfk.block_layout |= 64u;
+            }
+#endif
+            cf_c1.busy_total += cf_part_mix.worker_ticks;
+#ifdef FM1_HAVE_CPU1
+            if (cf_part_mix.worker_ticks > waited) cf_c1.saved_ticks += cf_part_mix.worker_ticks - waited;
+#endif
+        }
+    }
+    cr_c1_split = cf_c1.inflight = 0;
+    vl_part(&trk[worker], exposed);
+    for (uint32_t p = 0; p < MIX_NPART; p++) {
+        if (trk[p].engine == ENGI_FM6 || trk[p].engine == ENGI_VA) {
+            if (posted && p == worker) cf_c1.voices1 += cf_part_mix.voices[p];
+            else cf_c1.voices0 += cf_part_mix.voices[p];
+        }
+        if (p == worker) cf_mix_rendered_part(p, n);
+    }
+    return 1;
+}
+
 #endif
 
 #if CF_VLOAD                                            /* (voice.c: each part's time, for its voices' cost) */
@@ -1295,6 +1618,9 @@ static void mix_block(int32_t *out, uint32_t n)
         mix_parts_split(n);
         i = 2;
     }
+#endif
+#if CF_CORE1 && CF_VLOAD
+    if (cf_mix_chord_and_layer(n)) i = MIX_NPART;
 #endif
     for (; i < MIX_NPART; i++)
         MIX_PART(&trk[i], n);

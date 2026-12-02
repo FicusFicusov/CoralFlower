@@ -106,6 +106,53 @@ static struct {
 } cfr;
 #define CF_RESET_HOLD_MS 3000u
 #define CF_RESET_ASK_MS 6000u
+enum { CFBT_KEEP, CFBT_CONNECT, CFBT_SCAN, CFBT_UNLINK, CFBT_FORGET, CFBT_NACTION };
+static uint8_t cf_bt_action;
+static uint32_t cf_bt_hold;
+static const char *const CF_BT_ACTION[CFBT_NACTION] = {"Keep", "Connect", "Scan", "Unlink", "Forget"};
+/* The device runtime has no libc string comparisons. */
+static int cf_bt_status_is(const char *status, const char *text)
+{
+    while (*text) if (*status++ != *text++) return 0;
+    return !*status;
+}
+static int cf_bt_status_starts(const char *status, const char *prefix)
+{
+    while (*prefix) if (*status++ != *prefix++) return 0;
+    return 1;
+}
+static int cf_bt_allowed(uint32_t a)
+{
+    return a == CFBT_KEEP || a == CFBT_FORGET ||
+           (a == CFBT_UNLINK ? cf_ble_mode() != CF_BLE_OFF : cf_ble_mode() == CF_BLE_KEYBOARD);
+}
+static int cf_bt_can_run(void)
+{
+    char status[40];
+    if (cf_bt_action == CFBT_FORGET) return 1;
+    if (!cf_ble_running() || !cf_bt_allowed(cf_bt_action) || cf_bt_action == CFBT_KEEP) return 0;
+    if (cf_bt_action == CFBT_UNLINK) return 1;
+    cf_ble_status(status, sizeof status);
+    if (cf_ble_ready() || cf_bt_status_is(status, "Connecting") || cf_bt_status_is(status, "Pairing / MIDI setup") ||
+        cf_bt_status_is(status, "Disconnecting")) return 0;
+    return cf_bt_action != CFBT_CONNECT || cf_ble_selected() < cf_ble_device_count();
+}
+static uint32_t cf_bt_hold_ms(void) { return cf_bt_action == CFBT_FORGET ? 2000u : 1000u; }
+static void cf_bt_poll(void)
+{
+    if (!cf_bt_hold) return;
+    if (cu.scr != SCR_GLO || cu.page[SCR_GLO] != 5u ||
+        !((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u) || !cf_bt_can_run()) { cf_bt_hold = 0; return; }
+    if (cu.now - cf_bt_hold < cf_bt_hold_ms()) return;
+    cf_bt_hold = 0;
+    switch (cf_bt_action) {
+    case CFBT_CONNECT: cf_message(cf_ble_connect() ? "Connecting..." : "Connection not ready"); break;
+    case CFBT_SCAN: cf_ble_scan(); cf_message("Looking for MIDI keyboards"); break;
+    case CFBT_UNLINK: cf_ble_disconnect(); cf_message("Disconnecting..."); break;
+    case CFBT_FORGET: cf_ble_forget(); cf_message("BLE pairing cleared"); break;
+    default: break;
+    }
+}
 
 /* --------------------------------------------------------------- knobs --- */
 static const char *const Q_NAME[3] = {"Off", "Basic", "Full"};
@@ -324,6 +371,26 @@ static void ui_knob_info(int k, cf_knob_t *o)
     case SCR_SQED: sq_knob_info(k, o); break;
     case SCR_GLO:
         switch (cu.page[SCR_GLO]) {
+        case 5: /* independent USB port role and Bluetooth link */
+            if (k == 0) {
+                kfmt(o->name, 12, "OTG");
+                kfmt(o->val, 14, cf_usb_host_wanted() ? "On" : "Off");
+            } else if (k == 1) {
+                static const char *const BT[3] = {"Off", "Phone/PC", "Keyboard"};
+                kfmt(o->name, 12, "BLE");
+                kfmt(o->val, 14, BT[cf_ble_mode() % 3u]);
+            } else if (k == 2) {
+                kfmt(o->name, 12, "DEVICE");
+                if (cf_ble_selected() < cf_ble_device_count())
+                    kint(o->val, (int)cf_ble_selected() + 1, 0);
+                else kfmt(o->val, 14, "--");
+                o->dis = (uint8_t)(cf_ble_mode() != 2u || !cf_ble_device_count());
+            } else {
+                kfmt(o->name, 12, "ACTION");
+                kfmt(o->val, 14, CF_BT_ACTION[cf_bt_action]);
+                o->dis = (uint8_t)!cf_bt_can_run();
+            }
+            break;
         case 0: /* Display */
             if (k == 0) { kfmt(o->name, 12, "COLOR"); kfmt(o->val, 14, CF_THEMES[cs.accent % CF_NTHEMES].name); }
             if (k == 1) {
@@ -551,6 +618,19 @@ static void ui_knob_turn(int k, int d)
     case SCR_SQED: sq_knob_turn(k, d); break;
     case SCR_GLO:
         switch (cu.page[SCR_GLO]) {
+        case 5:
+            cf_bt_hold = 0;                      /* a new choice cancels an in-flight confirmation */
+            if (k == 0) cf_usb_host_set((uint32_t)(d > 0));
+            else if (k == 1) {
+                if (!cf_ble_set((uint32_t)clampi((int)cf_ble_mode() + (d > 0 ? 1 : -1), 0, 2)))
+                    cf_message("BLE unavailable");
+                cf_bt_action = cf_ble_mode() == CF_BLE_KEYBOARD ? CFBT_CONNECT : CFBT_KEEP;
+            } else if (k == 2 && cf_ble_mode() == CF_BLE_KEYBOARD) cf_ble_select(d);
+            else if (k == 3) {
+                do { cf_bt_action = (uint8_t)wrapi((int)cf_bt_action + (d > 0 ? 1 : -1), CFBT_NACTION); }
+                while (!cf_bt_allowed(cf_bt_action));
+            }
+            break;
         case 0:
             if (k == 0)
                 cs.accent = (uint8_t)wrapi(cs.accent + d, CF_NTHEMES);
@@ -645,7 +725,7 @@ static void ui_say(const char *a, const char *b)
 static uint32_t screen_pages(uint32_t scr)
 {
     if (scr == SCR_GLO)
-        return 5u;                               /* Display, MIDI, Channels, Play, Reset */
+        return 6u;                               /* Display, MIDI, Channels, Play, Reset, USB */
     if (scr == SCR_ENV)
         return 3u;                               /* chord + bass, chord, bass */
     if (scr == SCR_ARP)
@@ -806,6 +886,7 @@ static void ui_ctx_from_track(uint32_t trk)
 
 static void ui_open(uint32_t scr)
 {
+    cf_bt_hold = 0;
     uint32_t was = cu.scr;
     if (sq_screen(was) && !sq_screen(scr) && scr != SCR_SEQ)
         ui_ctx_from_track(squ.trk);
@@ -895,6 +976,11 @@ static void ui_button(uint32_t b)
     CFU_BUTTON(b);
     if (cfr.go)                                  /* (erasing: no button any more) */
         return;
+    if (cu.scr == SCR_GLO && cu.page[SCR_GLO] == 5u && b == B_SAVE) {
+        if (cf_bt_can_run()) cf_bt_hold = cu.now ? cu.now : 1u;
+        else cf_message(cf_bt_action == CFBT_KEEP ? "Turn ACTION to choose" : "Follow the step on screen");
+        return;
+    }
     if (cf_reset_page() && b == B_SAVE) {
         cf_reset_save();
         return;
@@ -1308,10 +1394,12 @@ static void ui_note_key_aged(int key, int down, int age_ms)   /* age_ms: -1 the 
 /* an outside keyboard's notes (NOTES IN FM-1 keys or Roots; cf_out.c cf_xq): FM-1 keys folds each note by octaves
  * into F3..G5 and presses that key (the FM-1's own key down too: nothing more); Roots sends it as a root at its
  * pitch, but on the SEQUENCER's DRUMS row, where the keys are drum pads, as a key. A note goes up the way it went down */
+static uint8_t cf_xsource[128] __attribute__((section(".pool"))); /* USB=1, TRS=2, BLE=4; shared pitches */
 static void cf_xnote_up(uint32_t n)              /* outside note n let go: its root, or the FM-1 key it pressed */
 {
     uint32_t v = cu.xnote[n & 127u], k;
     cu.xnote[n & 127u] = 0;
+    cf_xsource[n & 127u] = 0;
     if (v == 0xFFu) {
         if (cu.xroots)
             cu.xroots--;
@@ -1336,13 +1424,29 @@ static void cf_xnotes_up_all(void)
 }
 static void cf_xq_drain(void)
 {
-    uint32_t w = cf_xq_w;
+    uint32_t w, lost, lost_w[3], n;
+    fm1_irq_off();
+    w = cf_xq_w;
+    lost = cf_xlost;
+    for (n = 0; n < 3u; n++) lost_w[n] = cf_xlost_w[n];
+    cf_xlost = 0;
+    fm1_irq_on();
+    if (lost)
+        for (n = 0; n < 128u; n++)
+            if (cf_xsource[n] & lost) {
+                cf_xsource[n] &= (uint8_t)~lost;
+                if (!cf_xsource[n]) cf_xnote_up(n);
+            }
     while (cf_xq_r != w) {
         uint32_t e = cf_xq[cf_xq_r % CF_XQ], n = e & 0x7Fu, down = (e >> 7) & 1u, k;
+        uint32_t source = (e >> 8) & CF_MKEYS, at = cf_xq_r;
         uint32_t age = fm1_ms - cf_xq_ms[cf_xq_r % CF_XQ];
         cf_xq_r++;
+        if ((lost & source) && (int32_t)(at - lost_w[source == 4u ? 2u : source == 2u ? 1u : 0u]) < 0)
+            continue;
         cu.idle_ms = 0;
         if (down) {
+            cf_xsource[n] |= (uint8_t)source;
             if (cu.xnote[n])
                 continue;                        /* (already down: a repeated note-on) */
             if (cs.notes_in == CF_NI_ROOTS && !sq_frame_trk(SQ_DRUMS)) {
@@ -1363,7 +1467,8 @@ static void cf_xq_drain(void)
                     ui_note_key_aged((int)k, 1, age <= 250u ? (int)age : 0);
             }
         } else {
-            cf_xnote_up(n);
+            cf_xsource[n] &= (uint8_t)~source;
+            if (!cf_xsource[n]) cf_xnote_up(n);
         }
     }
 }
@@ -1422,6 +1527,7 @@ static void cf_ui_input(void)
     CFU_MARK(CFU_SEQUENCE);
     cf_save_poll();
     cf_reset_poll();
+    cf_bt_poll();
     cf_rec_poll();
     sq_glo_poll();
     sq_write_poll();
