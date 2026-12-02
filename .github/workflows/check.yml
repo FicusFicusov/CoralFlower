@@ -127,6 +127,10 @@ jobs:
           cc -std=gnu11 -O1 -w -DEMU_WEB -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
              tests/cf_update_hold_test.c -o build/host/cf_update_hold_test -lm
           build/host/cf_update_hold_test
+          cc -std=gnu11 -O1 -w -DEMU_WEB -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
+             tests/cf_drum_release_test.c -o build/host/cf_drum_release_test -lm
+          build/host/cf_drum_release_test
+          build/host/cf_drum_release_test mixed
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -fno-omit-frame-pointer -DEMU_WEB \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src tests/cf_flash_audio_test.c \
              -o build/host/cf_flash_audio_test -lm
