@@ -483,6 +483,12 @@ static voice_t *voice_shed_victim(uint32_t *part, uint32_t *slot, uint32_t *reas
         track_t *t = &trk[p];
         const engine_t *e = ENGINES[t->engine];
         uint32_t mode = trk_vmode(t), low = lowest_held(t);
+#if CR_CPU1
+        if (cr_dualcore_active() && voice_tight != voice_tight_c1 &&
+            !(CR_C1_PARTS >> p & 1u) != !voice_tight_c1)   /* (with the second core: the voices of the core that is
+                                                         * short of time, not the other's) */
+            continue;
+#endif
         uint32_t fifth = mode == V_POLY && !e->oneshot ? vl_fifth(t, NVOICE, 128u) : NVOICE;
         for (uint32_t i = 0; i < NVOICE; i++) {
             voice_t *v = &t->v[i];
