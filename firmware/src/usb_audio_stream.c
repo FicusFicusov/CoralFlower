@@ -321,11 +321,14 @@ static inline __attribute__((always_inline)) void ua_fir2(const int16_t *w, cons
     o[1] = ua_rs_sat((int32_t)(a1 >> UAC_FIR_Q));
 }
 _Static_assert(UAC_FIR_N == 12u, "ua_fir2 is written out for 12 taps");
-static __attribute__((noinline)) void ua_fir_fwd(const int16_t *w, const int16_t *c, int16_t *o)
+#include "cf_fast_dsp.h"                                 /* (CF_DSP_HOT, CF_DSP_CALL, CF_DSP_RAM: the unit only) */
+/* 0.7.2-rc43: on the unit both kernels run from RAM (leaves, cf_fast_dsp.h) and read a RAM copy of the table: from
+ * flash the audio ISR's cache missed on the code and on each of a block's ~35 phases (34 us a block at 48 kHz) */
+static CF_DSP_HOT void ua_fir_fwd(const int16_t *w, const int16_t *c, int16_t *o)
 {
     ua_fir2(w, c, 1, o);
 }
-static __attribute__((noinline)) void ua_fir_bwd(const int16_t *w, const int16_t *c, int16_t *o)
+static CF_DSP_HOT void ua_fir_bwd(const int16_t *w, const int16_t *c, int16_t *o)
 {
     ua_fir2(w, c, -1, o);
 }
@@ -373,6 +376,18 @@ static __attribute__((noinline)) void ua_fir6_bwd(const int16_t *w, const int16_
 #define ua_fir_bwd ua_fir6_bwd
 #endif
 
+#if CF_DSP_RAM && UA_CAP_CHANNELS == 2u
+static int16_t ua_fir_ram[UAC_FIR_L / 2u][UAC_FIR_N] __attribute__((section(".pool"), aligned(4)));   /* (UAC_FIR) */
+#define UA_FIR_TAB ua_fir_ram
+#define UA_FIR_RAM_INIT() memcpy(ua_fir_ram, UAC_FIR, sizeof ua_fir_ram)   /* (a stream's start: ua_resample) */
+#define UA_FIR_FWD CF_DSP_CALL(ua_fir_fwd)
+#define UA_FIR_BWD CF_DSP_CALL(ua_fir_bwd)
+#else
+#define UA_FIR_TAB UAC_FIR
+#define UA_FIR_RAM_INIT() ((void)0)
+#define UA_FIR_FWD ua_fir_fwd
+#define UA_FIR_BWD ua_fir_bwd
+#endif
 static inline void ua_rs_copy(int16_t *d, const int16_t *s, uint32_t frames)   /* (d below s if they overlap) */
 {
     for (; frames; frames--, d += UA_CAP_CHANNELS, s += UA_CAP_CHANNELS) {
@@ -403,6 +418,7 @@ static __attribute__((noinline)) uint32_t ua_resample(const int16_t *in, uint32_
         n = UA_RS_BLOCK;
     if (!ua.rs_on) {
         ua.rs_on = 1;
+        UA_FIR_RAM_INIT();
         for (i = 0; i < UA_RS_HIST * UA_CAP_CHANNELS; i++)
             ua.rs_in[i] = 0;
         ph = 0;
@@ -415,9 +431,9 @@ static __attribute__((noinline)) uint32_t ua_resample(const int16_t *in, uint32_
             x = in;                                     /* (frame UA_RS_HIST's window is the block's first 12) */
         do {
             if (ph < UAC_FIR_L / 2u)
-                ua_fir_fwd(x, UAC_FIR[ph], o);
+                UA_FIR_FWD(x, UA_FIR_TAB[ph], o);
             else
-                ua_fir_bwd(x, &UAC_FIR[UAC_FIR_L - 1u - ph][UAC_FIR_N - 1u], o);
+                UA_FIR_BWD(x, &UA_FIR_TAB[UAC_FIR_L - 1u - ph][UAC_FIR_N - 1u], o);
             o += UA_CAP_CHANNELS;
             k++;
             ph += UAC_FIR_M;
