@@ -25,7 +25,9 @@ _Static_assert(sizeof(cv_px) >= FB_W * FB_H, "cf_fb: the framebuffer lives in gf
 
 static uint16_t fb_lut[FB_PAL];                  /* index -> RGB565, byte-swapped as the panel takes it */
 static uint32_t fb_hash[FB_TX * FB_TY];
-static uint16_t fb_dma[2][FB_W * FB_TS] __attribute__((section(".pool")));
+#define FB_RUN 8                                  /* tiles a blit sends at most: a full row goes as 8 + 7 (0.7.2-rc41:
+                                                   * half the buffers, 7 KB of the pool for Bluetooth's) */
+static uint16_t fb_dma[2][FB_RUN * FB_TS * FB_TS] __attribute__((section(".pool")));
 static uint8_t fb_full = 1;                       /* resend every tile at the next present */
 static uint32_t fb_tiles_sent;                    /* diagnostics: tiles sent since power-on */
 static int16_t fb_cx0, fb_cy0, fb_cx1 = FB_W, fb_cy1 = FB_H;   /* the clip rectangle */
@@ -306,7 +308,7 @@ static void cf_present(void)
                 continue;
             }
             t0 = tx;
-            while (tx < FB_TX && ((dirty >> tx) & 1u))
+            while (tx < FB_TX && ((dirty >> tx) & 1u) && tx - t0 < FB_RUN)
                 tx++;
             t1 = tx;
             x0 = t0 * FB_TS;
