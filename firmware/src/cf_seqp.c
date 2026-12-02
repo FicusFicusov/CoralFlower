@@ -344,7 +344,7 @@ static uint32_t sqp_drum_tick(const sq_pat_t *p, uint32_t i)
 
 /* track tk at place u of the bar now (1/24 of a beat; the drums: their step h): what begins there sounds. A track
  * shorter than the pattern plays its own bars round (sq_trk_bar) */
-static void sqp_fire(const sq_pat_t *p, uint32_t tk, uint32_t u)
+static void sqp_fire_now(const sq_pat_t *p, uint32_t tk, uint32_t u)
 {
     uint32_t i, b = sqp.sb[tk], gt = 0;
     if (tk == SQ_DRUMS) {
@@ -473,6 +473,16 @@ static void sqp_fire(const sq_pat_t *p, uint32_t tk, uint32_t u)
             sqp_bass_on(e->bass, e->nb, off, gt);   /* (the chords' own bass: with their Glide) */
         return;
     }
+}
+static void sqp_fire(const sq_pat_t *p, uint32_t tk, uint32_t u)   /* (timed: voice.c vl_seg_ticks) */
+{
+#if CF_VLOAD
+    uint32_t t0_ = VL_NOW();
+    sqp_fire_now(p, tk, u);
+    vl_seg_ticks[VLS_F0 + (tk < 4u ? tk : 3u)] += VL_NOW() - t0_;
+#else
+    sqp_fire_now(p, tk, u);
+#endif
 }
 
 /* the tick now: what ends goes, then what begins sounds */

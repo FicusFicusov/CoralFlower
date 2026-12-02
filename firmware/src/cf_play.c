@@ -124,12 +124,22 @@ static uint32_t cfp_ch(uint32_t part)
     return part == 0u ? cfp_cfg.ch_chord : part == 1u ? cfp_cfg.ch_bass : part == 2u ? cfp_cfg.ch_layer :
            part == 3u ? cfp_cfg.ch_drums : 0xFFu;
 }
-static void cfp_midi(uint32_t st, uint32_t ch, uint32_t d1, uint32_t d2)
+static void cfp_midi_now(uint32_t st, uint32_t ch, uint32_t d1, uint32_t d2)
 {
     if (ch > 15u)
         return;
     if (cfp_cfg.midi_out)
         midi_out_event((st >> 4) | (st | (ch & 15u)) << 8 | (d1 & 0x7Fu) << 16 | (d2 & 0x7Fu) << 24);
+}
+static void cfp_midi(uint32_t st, uint32_t ch, uint32_t d1, uint32_t d2)   /* (timed: voice.c vl_seg_ticks) */
+{
+#if CF_VLOAD
+    uint32_t t0_ = VL_NOW();
+    cfp_midi_now(st, ch, d1, d2);
+    vl_seg_ticks[VLS_MOUT] += VL_NOW() - t0_;
+#else
+    cfp_midi_now(st, ch, d1, d2);
+#endif
 }
 static void cfp_on(uint32_t part, uint32_t note, uint32_t vel)
 {

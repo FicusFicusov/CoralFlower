@@ -19,7 +19,8 @@ from fm1_install import BackupError, InstallError, MidiBackend, Updater, bk_r32,
 HALF_US = 2902
 NAMES = ("ms", "halves", "late", "max_us", "win_max_us", "tight", "sheds", "kills", "steals", "c1", "c1_jobs",
          "vl_all", "vl_wait", "us0", "us1", "us2", "us3", "us4", "cost0", "cost1", "cost2", "cost3", "cost4",
-         "cap0", "cap1", "cap2", "cap3", "st_tick", "st_core0", "st_core1", "st_fx", "st_master", "st_wait", "st_evq", "st_fxc", "tight_c1", "non0", "non1", "non2", "non3", "s_evq", "s_mode", "s_midi", "s_seq", "s_play", "s_off")
+         "cap0", "cap1", "cap2", "cap3", "st_tick", "st_core0", "st_core1", "st_fx", "st_master", "st_wait", "st_evq", "st_fxc", "tight_c1", "non0", "non1", "non2", "non3", "s_evq", "s_mode", "s_midi", "s_seq", "s_play", "s_off", "f_chd", "f_bas", "f_lay", "f_drm", "s_res",
+         "s_mout")
 C1 = {0: "off", 1: "on", 2: "failed", 3: "gave up"}
 
 
@@ -74,7 +75,9 @@ def main():
                   f" {v['st_fx'] + v['st_master']:5d} {v['st_wait']:4d}"
                   + (f" | note-ons {v['non0']:4d}{v['non1']:4d}{v['non2']:4d}{v['non3']:4d}" if 'non0' in v else "")
                   + (f" | ui {v['s_evq']:4d} mode {v['s_mode']:4d} midi {v['s_midi']:4d} seq {v['s_seq']:4d}"
-                     f" play {v['s_play']:4d} offs {v['s_off']:4d}" if 's_evq' in v else ""),
+                     f" play {v['s_play']:4d} offs {v['s_off']:4d}" if 's_evq' in v else "")
+                  + (f" | steps {v['f_chd']:4d}{v['f_bas']:4d}{v['f_lay']:4d}{v['f_drm']:4d} resolve {v['s_res']:4d}"
+                     f" midi out {v['s_mout']:4d}" if 'f_chd' in v else ""),
                   flush=True)
             prev = v
         return 0

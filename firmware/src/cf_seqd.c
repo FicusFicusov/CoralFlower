@@ -208,7 +208,7 @@ static void sq_fresh(sq_pat_t *p, uint32_t beats)
 /* what step e plays under the chord settings g (HOME's KEY, SCALE, QUANTIZE, the buttons' forms): its keys pressed
  * again in the chord model c (its own algorithm and octave), the notes, root and bass they give now into *o. 0 when
  * it has no keys (then the notes as written stand) */
-static int sq_resolve(cf_chord_t *c, const sq_ev_t *e, const cf_chord_cfg_t *g, sq_ev_t *o)
+static int sq_resolve_now(cf_chord_t *c, const sq_ev_t *e, const cf_chord_cfg_t *g, sq_ev_t *o)
 {
     cf_chord_cfg_t cfg = *g;
     const cf_chord_out_t *r = &c->out;
@@ -246,6 +246,17 @@ static int sq_resolve(cf_chord_t *c, const sq_ev_t *e, const cf_chord_cfg_t *g, 
     o->bass[0] = nb[0];
     o->bass[1] = nb[1];
     return 1;
+}
+static int sq_resolve(cf_chord_t *c, const sq_ev_t *e, const cf_chord_cfg_t *g, sq_ev_t *o)   /* (timed: voice.c vl_seg_ticks) */
+{
+#if CF_VLOAD
+    uint32_t t0_ = VL_NOW();
+    int r_ = sq_resolve_now(c, e, g, o);
+    vl_seg_ticks[VLS_RES] += VL_NOW() - t0_;
+    return r_;
+#else
+    return sq_resolve_now(c, e, g, o);
+#endif
 }
 
 static uint32_t sq_ev_start(const sq_pat_t *p, const sq_ev_t *e);

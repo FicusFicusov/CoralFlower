@@ -458,7 +458,7 @@ static uint32_t crb_put(const uint8_t *a, uint32_t n)
  * values in this order. Only the window's longest half restarts with each read */
 static void crb_audio_stats(void)
 {
-    uint32_t v[48], k = 0, i;
+    uint32_t v[52], k = 0, i;
     v[k++] = fm1_ms;
     v[k++] = felucca_dbg.halves;
     v[k++] = felucca_dbg.late;
