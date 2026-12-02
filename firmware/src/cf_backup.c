@@ -486,6 +486,7 @@ static void crb_audio_stats(void)
                                                          * tick, core 0's parts, core 1's job, fx, master, wait) */
         v[k++] = cr_dbg.win_max[i] / CR_PROF_PER_US;
     cr_dbg.win_reset = 1;
+    v[k++] = audio_tight_c1;                            /* (core 1's halves over 70 %: voice_tight_c1) */
     while (k < NELEM(v))
         v[k++] = 0;
     crb_b(1); crb_b(NELEM(v));

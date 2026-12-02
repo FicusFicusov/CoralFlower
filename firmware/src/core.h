@@ -370,6 +370,13 @@ typedef struct {                 /* an engine (engines.c ENGINES[]; the eng_*.c 
  * the overload guard, which silences held notes down to the lowest: "сначала играются по одной ноте" on 6-operator FM,
  * the owner, 2026-10-21 */
 static uint8_t voice_tight;
+static uint8_t voice_tight_c1;           /* (audio.c: core 1's own, with the second core) */
+#if CR_CPU1
+#define VOICE_TIGHT(t) ((t) >= trk && (t) < trk + NPART && cr_dualcore_active() && (CR_C1_PARTS >> ((t) - trk) & 1u) \
+                        ? voice_tight_c1 : voice_tight)   /* (the core that renders part t: a tail before a free voice) */
+#else
+#define VOICE_TIGHT(t) voice_tight
+#endif
 /* voice_start: what the voice it starts did just before (0 free, 1 released, 2 its key down: a steal or a move);
  * engine_t.note_on may read it */
 static uint8_t voice_was;

@@ -517,7 +517,7 @@ static voice_t *voice_alloc(track_t *t, uint32_t note, uint32_t vel)
     const engine_t *e = ENGINES[t->engine];
     uint32_t i, np = trk_nvoice(t), best = np, low = np, nfree = 0;
     int32_t bd = 0x7FFFFFFF;
-    if (voice_tight)
+    if (VOICE_TIGHT(t))
         voice_tail_yield();                             /* (a new note on a tight core: the tail's oldest goes) */
 #ifdef VOICE_NEW_NOTE
     VOICE_NEW_NOTE();                                   /* (CoralFlower: the power-on sound gives way, cf_fx.c) */
@@ -569,7 +569,7 @@ static voice_t *voice_alloc(track_t *t, uint32_t note, uint32_t vel)
             break;
         voice_kill(&vp->v[k]);
     }
-    if (voice_tight)                                     /* (tight: a released voice first, the steal below) */
+    if (VOICE_TIGHT(t))                                     /* (tight: a released voice first, the steal below) */
         for (i = 0; i < np && best == np; i++)
             if (t->v[i].active && !t->v[i].gate && t->v[i].stage != 4u)
                 goto steal;

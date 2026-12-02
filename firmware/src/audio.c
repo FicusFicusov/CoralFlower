@@ -10,7 +10,7 @@
 #define OUT_SHIFT 7               /* Q15 -> 24-bit, -6 dBFS ceiling (M0f ran clean at -18 dBFS) */
 
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
-static uint32_t audio_tight_halves, audio_win_max;      /* halves over 70 % (voice_tight); the longest half since the
+static uint32_t audio_tight_halves, audio_tight_c1, audio_win_max;      /* halves over 70 % (voice_tight); the longest half since the
                                                          * last 85 AUDIO STATS (cf_backup.c) */
 
 /* diagnostics, kept across resets and UBOOT entry: read with `fm1t memr` */
@@ -377,11 +377,22 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         felucca_dbg.halves++;
         felucca_dbg.last_us = us;
         voice_tight = (uint8_t)(us * 10u > (HALF_FRAMES * 1000000u / FS) * 7u);   /* (over 70 %: voice.c) */
-        audio_tight_halves += voice_tight;              /* (cf_backup.c 85 AUDIO STATS) */
         audio_win_max = us > audio_win_max ? us : audio_win_max;
 #if CF_VLOAD
         vl_half(us, FM1_TICKS_PER_US);                  /* (voice.c: the next half's voices count from it) */
+#if CR_CPU1
+        if (cr_dualcore_active()) {                     /* each core its own: core 0's time without its wait for core
+                                                         * 1, core 1's its parts and the effects chain it ran */
+            uint32_t q, c1 = vl_fx;
+            for (q = 0; q < NPART; q++)
+                c1 += (CR_C1_PARTS >> q & 1u) ? vl_us[q] : 0u;
+            voice_tight = (uint8_t)((us > vl_wait ? us - vl_wait : 0u) * 10u > (HALF_FRAMES * 1000000u / FS) * 7u);
+            voice_tight_c1 = (uint8_t)(c1 * 10u > (HALF_FRAMES * 1000000u / FS) * 7u);
+        }
 #endif
+#endif
+        audio_tight_halves += voice_tight;              /* (cf_backup.c 85 AUDIO STATS) */
+        audio_tight_c1 += voice_tight_c1;
         if (us > felucca_dbg.max_us)
             felucca_dbg.max_us = us;
         felucca_dbg.cpu_q8 = song.cpu_q8;
