@@ -54,7 +54,11 @@ int main(int argc, char **argv) {
     CHECK(victim==quiet&&part==CF_PART_DRUMS&&reason==5,"overload chooses the quiet drum tail, preserving the new clap");
     track_t *budget_part=0;
     unsigned budget_slot=voice_victim(&trk[CF_PART_CHORD],0,&budget_part);
-    CHECK(budget_part==t&&budget_slot==(unsigned)(quiet-t->v),"shared budget also chooses the genuinely quiet tail");
+    if(!VB_SAME(CF_PART_CHORD,CF_PART_DRUMS))
+        /* 0.7.2: a budget per core; the chords' core cannot free time by taking the drums' voice on the other */
+        CHECK(budget_part!=t,"per-core budget: a chord note never takes the drums' voice on the other core");
+    else
+        CHECK(budget_part==t&&budget_slot==(unsigned)(quiet-t->v),"shared budget also chooses the genuinely quiet tail");
     unsigned gates=0;for(unsigned i=0;i<NVOICE;i++)gates+=trk[CF_PART_CHORD].v[i].active&&trk[CF_PART_CHORD].v[i].gate;
     CHECK(gates>=3,"held chord supplies a real competing melodic part");
     shed_over=shed_req=0;shed_check(SHED_TICKS+1,0,0);

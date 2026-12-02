@@ -198,18 +198,27 @@ static void test_clock_advance(uint64_t end) {
         if(end-next_audio>=128u*544u)analog_late++;
         next_audio+=128u*544u;
         sim_audio=1;
+        static int32_t half_out[2*128]; /* the DAC's half, as audio.c's DMA half: blocks stay where they were mixed */
         for(unsigned b=0;b<128;b+=CTL) {
-            int32_t out[2*CTL];unsigned at=ua.cw;
+            int32_t *out=half_out+2*b;unsigned at=ua.cw;
             audio_block(out,CTL);
+#ifdef CF_FX_PIPE
+            /* as audio.c: a block's chain, MASTER and capture come with the next block (cf_fxq.c), the half's last
+             * block's right after it; so this pass captured from the block before (none at the half's first) */
+            if(b+CTL>=128)fxq_done();
+            const int32_t *fin=b?half_out+2*(b-CTL):out;
+#else
+            const int32_t *fin=out;
+#endif
             unsigned n=ua.cw-at;
-            if(n>CTL*2u) {
+            if(n>CTL*4u) {                  /* (two blocks at the half's end, 48 kHz: up to 70 frames) */
                 CHECK(0,"producer reset during render lost continuous source PCM");
                 source_invalid=1;n=0; /* report broken stream without overflowing the test's own arrays */
             }
             CHECK(ledger_n+n<sizeof ledger/4,"source FIFO capacity");
             for(unsigned i=0;i<n;i++)for(unsigned c=0;c<2;c++) {
                 int16_t pcm=ua.cap[((at+i)&(UA_CAP_RING-1))*2+c];
-                if(rate==44100)CHECK(pcm==(int16_t)(out[2*i+c]>>8),"captured source equals real final DAC including FX/MASTER");
+                if(rate==44100)CHECK(pcm==(int16_t)(fin[2*i+c]>>8),"captured source equals real final DAC including FX/MASTER");
                 if(ledger_n+n<sizeof ledger/4)ledger[2*(ledger_n+i)+c]=pcm;
             }
             ledger_n+=n;advance_us(render_us/4); /* timer nests in modeled render load */
