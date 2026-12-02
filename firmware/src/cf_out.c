@@ -785,6 +785,9 @@ static void cf_out_init(void)                    /* power-on (the audio ISR may 
 static void cf_audio_block(uint32_t n)
 {
     uint32_t w = cf_evq_w;
+#if CF_VLOAD
+    uint32_t t0 = VL_NOW(), t1;
+#endif
     if (!cf_ready)
         return;
     while (cf_evq_r != w) {
@@ -793,6 +796,10 @@ static void cf_audio_block(uint32_t n)
     }
     cf_clock_mode();
     cf_midi_in();
+#if CF_VLOAD
+    t1 = VL_NOW();
+    vl_evt_ticks += t1 - t0;                     /* (voice.c: 85 AUDIO STATS, where a step's burst goes) */
+#endif
     cf_ms_rem += n * 1000u;
     while (cf_ms_rem >= FS) {
         cf_ms_rem -= FS;
@@ -815,6 +822,9 @@ static void cf_audio_block(uint32_t n)
         cfm_tick(n, 0);
     }
     cf_clock_out();
+#if CF_VLOAD
+    vl_seq_ticks += VL_NOW() - t1;
+#endif
 }
 
 /* ---------------------------------------------------- what the UI reads --- */

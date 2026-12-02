@@ -19,7 +19,7 @@ from fm1_install import BackupError, InstallError, MidiBackend, Updater, bk_r32,
 HALF_US = 2902
 NAMES = ("ms", "halves", "late", "max_us", "win_max_us", "tight", "sheds", "kills", "steals", "c1", "c1_jobs",
          "vl_all", "vl_wait", "us0", "us1", "us2", "us3", "us4", "cost0", "cost1", "cost2", "cost3", "cost4",
-         "cap0", "cap1", "cap2", "cap3", "st_tick", "st_core0", "st_core1", "st_fx", "st_master", "st_wait", "st_evq", "st_fxc", "tight_c1", "non0", "non1", "non2", "non3")
+         "cap0", "cap1", "cap2", "cap3", "st_tick", "st_core0", "st_core1", "st_fx", "st_master", "st_wait", "st_evq", "st_fxc", "tight_c1", "non0", "non1", "non2", "non3", "evt", "seq", "offs")
 C1 = {0: "off", 1: "on", 2: "failed", 3: "gave up"}
 
 
@@ -72,7 +72,8 @@ def main():
                   f"{C1.get(v['c1'], v['c1']):7s} {v['us0']:5d}{v['us1']:5d}{v['us2']:5d}{v['us3']:5d} | {caps} |"
                   f" {v.get('st_evq', 0):4d} {v['st_tick']:4d} {v['st_core0']:5d} {v['st_core1']:5d} {v.get('st_fxc', 0):5d}"
                   f" {v['st_fx'] + v['st_master']:5d} {v['st_wait']:4d}"
-                  + (f" | note-ons {v['non0']:4d}{v['non1']:4d}{v['non2']:4d}{v['non3']:4d}" if 'non0' in v else ""),
+                  + (f" | note-ons {v['non0']:4d}{v['non1']:4d}{v['non2']:4d}{v['non3']:4d}" if 'non0' in v else "")
+                  + (f" | events {v['evt']:4d} players {v['seq']:4d} offs {v['offs']:4d}" if 'evt' in v else ""),
                   flush=True)
             prev = v
         return 0

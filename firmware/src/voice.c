@@ -100,7 +100,10 @@ static uint16_t vl_aside;                               /* .. the last half's, u
 static uint32_t vl_wait_ticks;                          /* this half's time core 0 waited for core 1 (fx.c) */
 static uint32_t vl_fx_ticks;                            /* this half's effects chain time (cf_fxq.c), core 1's mostly */
 static uint32_t vl_non_ticks[NPART];                    /* this half's note-on time per part (trk_note_on) */
-static uint16_t vl_non_max[NPART];                      /* .. the longest half's, us, since the last read (85 AUDIO
+static uint16_t vl_non_max[NPART];
+static uint32_t vl_evt_ticks, vl_seq_ticks, vl_off_ticks;   /* this half's events + MIDI in, the players' ticks, the
+                                                         * note-offs (cf_out.c cf_audio_block, trk_note_off) */
+static uint16_t vl_evt_max, vl_seq_max, vl_off_max;     /* .. the longest half's, us, since the last read */                      /* .. the longest half's, us, since the last read (85 AUDIO
                                                          * STATS: where a step's burst goes) */
 static uint16_t vl_fx;                                  /* .. the last half's, us */
 static uint16_t vl_wait;                                /* .. the last half's, us: core 0 idle, no part's load */
@@ -442,6 +445,12 @@ static void vl_half(uint32_t us, uint32_t ticks_per_us)
             vl_non_max[p] = (uint16_t)(non > 0xFFFFu ? 0xFFFFu : non);
         vl_non_ticks[p] = 0;
     }
+#define VL_MAX(m, t) do { uint32_t u_ = (t) / ticks_per_us; if (u_ > (m)) (m) = (uint16_t)(u_ > 0xFFFFu ? 0xFFFFu : u_); \
+                          (t) = 0; } while (0)
+    VL_MAX(vl_evt_max, vl_evt_ticks);
+    VL_MAX(vl_seq_max, vl_seq_ticks);
+    VL_MAX(vl_off_max, vl_off_ticks);
+#undef VL_MAX
     for (p = 0; p < NPART; p++) {
         track_t *t = &trk[p];
         voice_t *old = 0;
@@ -820,7 +829,7 @@ static void trk_note_on(track_t *t, uint32_t note, uint32_t vel)   /* (timed per
 #endif
 }
 
-static void trk_note_off(track_t *t, uint32_t note)
+static void trk_note_off_now(track_t *t, uint32_t note)
 {
     uint32_t i, k = 0, mode = trk_vmode(t);
     for (i = 0; i < t->xp_n; i++)                       /* not sounding yet (engine switch): forget it */
@@ -852,6 +861,16 @@ static void trk_note_off(track_t *t, uint32_t note)
             t->v[i].gate = 0;
             t->v[i].stage = 3;
         }
+}
+static void trk_note_off(track_t *t, uint32_t note)  /* (timed: vl_off_ticks) */
+{
+#if CF_VLOAD
+    uint32_t t0 = VL_NOW();
+    trk_note_off_now(t, note);
+    vl_off_ticks += VL_NOW() - t0;
+#else
+    trk_note_off_now(t, note);
+#endif
 }
 
 /* CoralFlower's chord glide (cf_play.c): voices move between the notes of two chords instead of restarting.
