@@ -1010,28 +1010,65 @@ static CF_DSP_HOT void va_stereo_lp(const tsvf_t *left, const tsvf_t *right,
     state[2] = r1; state[3] = r2;
 }
 
-/* LP is a compile-time choice: select it once per voice block, outside this
- * loop. The stereo state, amplitude ramp and mid/side rounding stay identical. */
-#define VA_FILTER_LOOP(LP)                                                \
+/* (mono: select the type and DRIVE once per block, with the same rounding) */
+#define VA_MONO_FILTER_LOOP(DRIVE, Y)                                      \
+    for (i = 0; i < n; i++) {                                             \
+        int32_t x = acc[i] >> 1, v1, v2, v3, y;                           \
+        if (DRIVE)                                                        \
+            x = softclip((x * drive_gain) >> 8);                          \
+        v3 = x - ic2;                                                     \
+        v1 = (c.a1 * ic1 + c.a2 * v3) >> 13;                             \
+        v2 = ic2 + ((c.a2 * ic1 + c.a3 * v3) >> 13);                     \
+        ic1 = clamp(2 * v1 - ic1, -150000, 150000);                       \
+        ic2 = clamp(2 * v2 - ic2, -150000, 150000);                       \
+        y = (Y);                                                          \
+        y = soft_knee(clamp(y, -200000, 200000), 16000);                  \
+        a += dA;                                                          \
+        out[i] += (mulq15(y, a) * (VOICE_FS / 4)) >> 11;                  \
+    }
+#define VA_MONO_FILTER(DRIVE)                                             \
+    switch (ty) {                                                         \
+    case VF_BP: VA_MONO_FILTER_LOOP(DRIVE, (kd * v1) >> 12) break;        \
+    case VF_HP: VA_MONO_FILTER_LOOP(DRIVE, x - ((kd * v1) >> 12) - v2) break; \
+    case VF_NOTCH: VA_MONO_FILTER_LOOP(DRIVE, x - ((kd * v1) >> 12)) break; \
+    default: VA_MONO_FILTER_LOOP(DRIVE, v2) break;                         \
+    }
+
+/* (the filter, DRIVE, SPREAD and side output are compile-time choices) */
+#define VA_FILTER_LOOP(LP, DRIVE, SPREAD, SIDE)                            \
     for (i = 0; i < n; i++) {                                             \
         int32_t x = acc[i] >> 1, y, o;                                    \
-        if (drv)                                                          \
-            x = softclip((x * (g >> 4)) >> 8);                             \
+        if (DRIVE)                                                        \
+            x = softclip((x * drive_gain) >> 8);                          \
         y = (LP) ? va_svf_lp(&c, x, &ic1, &ic2)                            \
                  : va_svf(&c, x, &ic1, &ic2, kd, fw);                     \
         a += dA;                                                          \
-        if (spr) {                                                        \
+        if (SPREAD) {                                                     \
             int32_t yr = (LP) ? va_svf_lp(&cr, x, &jc1, &jc2)              \
                               : va_svf(&cr, x, &jc1, &jc2, kd, fw);       \
             o = (mulq15((y + yr) >> 1, a) * (VOICE_FS / 4)) >> 11;         \
-            if (side)                                                     \
+            if (SIDE)                                                     \
                 side[i] += ((mulq15((yr - y) >> 1, a) * (VOICE_FS / 4)) >> 11) + ((o * up) >> 11); \
         } else {                                                          \
             o = (mulq15(y, a) * (VOICE_FS / 4)) >> 11;                     \
-            if (up)                                                       \
+            if (SIDE)                                                     \
                 side[i] += (o * up) >> 11;                                \
         }                                                                 \
         out[i] += o;                                                      \
+    }
+#define VA_FILTER(DRIVE)                                                  \
+    if (!fpos) {                              /* (LP without SPREAD: USPREAD is on) */ \
+        VA_FILTER_LOOP(1, DRIVE, 0, 1)                                    \
+    } else if (spr) {                                                     \
+        if (side) {                                                       \
+            VA_FILTER_LOOP(0, DRIVE, 1, 1)                                \
+        } else {                                                          \
+            VA_FILTER_LOOP(0, DRIVE, 1, 0)                                \
+        }                                                                 \
+    } else if (up) {                                                      \
+        VA_FILTER_LOOP(0, DRIVE, 0, 1)                                    \
+    } else {                                                              \
+        VA_FILTER_LOOP(0, DRIVE, 0, 0)                                    \
     }
 
 /* the oscillator loop for one wave: x(ph, inc, sh) the sample; adds level-ramped into acc */
@@ -1058,6 +1095,13 @@ static CF_DSP_HOT void va_stereo_lp(const tsvf_t *left, const tsvf_t *right,
 #define VA_OSC_LOOP(X)                                                     \
     if (keep | ring | rec | sync) {                                        \
         VA_OSC_LOOP_FULL(X)                                                \
+    } else if (!dl && !dinc && !dsh) {    /* (steady level, pitch and shape) */ \
+        int32_t level = l >> 16;                                           \
+        for (i = 0; i < n; i++) {                                          \
+            int32_t x_ = (X);                                              \
+            acc[i] += (x_ * level) >> 15;                                 \
+            ph += inc;                                                     \
+        }                                                                  \
     } else {                                   /* (no sync, no ring: the plain loop) */ \
         for (i = 0; i < n; i++) {                                          \
             int32_t x_ = (X);                                              \
@@ -1389,7 +1433,7 @@ static int va_render(track_t *t, voice_t *v, int32_t *out, int32_t *side, uint32
     a = A0;
     {
         int32_t ic1 = v->s[0], ic2 = v->s[1], drv = ddrv ? clamp(p[VA_DRIVE] + (ddrv >> 14), 0, 127) : p[VA_DRIVE];
-        int32_t g = 4096 + drv * 97;             /* DRIVE: 1x .. 4x */
+        int32_t drive_gain = (4096 + drv * 97) >> 4;   /* DRIVE: 1x .. 4x (Q8) */
         uint32_t ty = fpos >> 13;
         if (p[VA_SYNC2]) {                       /* ~27 Hz high-pass */
             int32_t dc = s->dc;
@@ -1401,24 +1445,10 @@ static int va_render(track_t *t, voice_t *v, int32_t *out, int32_t *side, uint32
         }
         if (!(fpos & 8191u) && !spr && !up) {    /* one SVF, a discrete type, mono: the plain loop */
             s->spr = 0;
-            for (i = 0; i < n; i++) {
-                int32_t x = acc[i] >> 1, v1, v2, v3, y;
-                if (drv)
-                    x = softclip((x * (g >> 4)) >> 8);
-                v3 = x - ic2;
-                v1 = (c.a1 * ic1 + c.a2 * v3) >> 13;
-                v2 = ic2 + ((c.a2 * ic1 + c.a3 * v3) >> 13);
-                ic1 = clamp(2 * v1 - ic1, -150000, 150000);
-                ic2 = clamp(2 * v2 - ic2, -150000, 150000);
-                switch (ty) {
-                case VF_BP: y = (kd * v1) >> 12; break;
-                case VF_HP: y = x - ((kd * v1) >> 12) - v2; break;
-                case VF_NOTCH: y = x - ((kd * v1) >> 12); break;
-                default: y = v2; break;
-                }
-                y = soft_knee(clamp(y, -200000, 200000), 16000);
-                a += dA;
-                out[i] += (mulq15(y, a) * (VOICE_FS / 4)) >> 11;
+            if (drv) {
+                VA_MONO_FILTER(1)
+            } else {
+                VA_MONO_FILTER(0)
             }
         } else {                                 /* between types, SPREAD (two SVFs: mid + side), USPREAD (the pan) */
             int32_t jc1 = 0, jc2 = 0;
@@ -1436,13 +1466,13 @@ static int va_render(track_t *t, voice_t *v, int32_t *out, int32_t *side, uint32
             }
             if (!fpos && spr) {
                 int32_t state[] = {ic1, ic2, jc1, jc2};
-                CF_DSP_CALL(va_stereo_lp)(&c, &cr, acc, out, side, n, state, a, dA, up, drv ? g >> 4 : 0);
+                CF_DSP_CALL(va_stereo_lp)(&c, &cr, acc, out, side, n, state, a, dA, up, drv ? drive_gain : 0);
                 ic1 = state[0]; ic2 = state[1];
                 jc1 = state[2]; jc2 = state[3];
-            } else if (!fpos) {                     /* discrete LP, with SPREAD or USPREAD */
-                VA_FILTER_LOOP(1)
+            } else if (drv) {
+                VA_FILTER(1)
             } else {
-                VA_FILTER_LOOP(0)
+                VA_FILTER(0)
             }
             if (spr) {
                 s->fr[0] = jc1;
