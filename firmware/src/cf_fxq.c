@@ -4,8 +4,17 @@
  * and parts run; core 1 runs its chain at the start of the next block's job (fx.c c1_parts_job), beside core 0's
  * own parts; then core 0 runs its MASTER, the click and the tail (audio.c audio_tail). Each block gets the same work
  * in the same order, so the samples are one core's; the half's last block is finished at its end (audio.c), its
- * chain on core 0. Without a job (one core, a block that does not split) core 0 runs the chain itself, in fxq_done */
+ * chain on core 0. Without a job (one core, a block that does not split) core 0 runs the chain itself, in fxq_done.
+ * 0.7.2-rc42: core 0 finishes the waiting block (MASTER, the click, the tail: DAC words, the USB recording) while it
+ * waits for core 1 (fx.c mix_parts_split, fxq_early), as soon as core 1's chain is done: that work no longer follows
+ * the join. Same work, same order of MASTER's own state, so the samples stay bit for bit */
 #ifdef CF_FX_PIPE
+#ifdef FM1_C1_SYNC
+#define FXQ_SYNC() FM1_C1_SYNC()                        /* (the cores share the caches: the chain's samples before its
+                                                         * flag, the flag before core 0 reads them) */
+#else
+#define FXQ_SYNC() __asm__ volatile("" ::: "memory")
+#endif
 static void audio_tail(int32_t *dma, int32_t *out, uint32_t n);   /* (audio.c) */
 static int32_t fxq_l[CTL], fxq_r[CTL];
 static int32_t fxq_fin[2u * CTL];                      /* MASTER's Q15 apart from the DAC's half (audio_tail) */
@@ -18,6 +27,7 @@ static void fxq_chain(void)
     uint32_t t0 = VL_NOW();
 #endif
     cf_fx_chain(fxq_l, fxq_r, fxq_n);
+    FXQ_SYNC();
     fxq_fx = 1;
 #if CF_VLOAD
     vl_fx_ticks += VL_NOW() - t0;                       /* (voice.c vl_room: core 1's own work besides its parts) */
@@ -28,6 +38,20 @@ static void fxq_c1(void)
     if (fxq_on && !fxq_fx)
         fxq_chain();
 }
+static void fxq_finish(void)                            /* the waiting block, its chain run: MASTER, click, tail */
+{
+    out_master(fxq_fin, fxq_l, fxq_r, (const int32_t *)0, fxq_n);
+    cf_click_mix(fxq_fin, fxq_n);
+    audio_tail(fxq_out, fxq_fin, fxq_n);
+    fxq_on = 0;
+}
+static void fxq_early(void)                             /* core 0 beside core 1's job: if its chain is done, finish */
+{
+    if (fxq_on && fxq_fx) {
+        FXQ_SYNC();
+        fxq_finish();
+    }
+}
 static void fxq_done(void)                              /* the waiting block: its chain if not run yet, MASTER, tail */
 {
     if (!fxq_on)
@@ -35,10 +59,7 @@ static void fxq_done(void)                              /* the waiting block: it
     if (!fxq_fx)
         fxq_chain();
     CR_PROF(CRP_FXC);
-    out_master(fxq_fin, fxq_l, fxq_r, (const int32_t *)0, fxq_n);
-    cf_click_mix(fxq_fin, fxq_n);
-    audio_tail(fxq_out, fxq_fin, fxq_n);
-    fxq_on = 0;
+    fxq_finish();
 }
 #endif
 

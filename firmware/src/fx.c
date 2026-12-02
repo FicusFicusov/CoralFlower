@@ -1180,6 +1180,7 @@ static void split_render(uint32_t p, uint32_t n)
 }
 #ifdef CF_FX_PIPE
 static void fxq_c1(void);                               /* (coralflower.c: the last block's effects chain, if due) */
+static void fxq_early(void);                            /* (cf_fxq.c: core 0 finishes the last block while it waits) */
 #endif
 static void c1_parts_job(uint32_t n)
 {
@@ -1236,6 +1237,12 @@ static void mix_parts_split(uint32_t n)
 #endif
     }
     CR_PROF(CRP_PART0);
+#ifdef CF_FX_PIPE
+    if (ran) {
+        fxq_early();                                    /* (the last block's MASTER and tail, before the wait) */
+        CR_PROF(CRP_MASTER);
+    }
+#endif
     {
 #if CF_VLOAD
         uint32_t w0 = VL_NOW();
