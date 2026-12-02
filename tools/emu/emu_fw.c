@@ -124,6 +124,10 @@ void emu_fw_init(int demo)
         master_boot();
     }
     fm6_init();
+#if CR_CPU1
+    cr_c1_boot();                                 /* main.c's: the second core (here a stub that runs each job when
+                                                   * handed), as the build's default says (CR_C1_OFF_DEFAULT) */
+#endif
     for (i = 0; i < NTRK; i++) {                  /* main.c felucca_init: the parts' defaults */
         track_defaults(&trk[i]);
         set_engine_of(&trk[i], ENGI_FM6);
@@ -392,6 +396,9 @@ void emu_fw_dump(void)
         printf("; caps");
         for (i = 0; i < NPART; i++)
             printf(" %u", (unsigned)trk_nvoice(&trk[i]));
+#endif
+#if CR_CPU1
+        printf("; core 1 %s, jobs %u", cr_dualcore_active() ? "on" : "off", (unsigned)cr_dbg.c1_jobs);
 #endif
         printf("\n");
         emu_model_over85 = emu_model_over100 = emu_model_max = 0;

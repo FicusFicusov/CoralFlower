@@ -1159,19 +1159,33 @@ static void mix_part_idle(track_t *t, uint32_t n)
 }
 
 #if CR_CPU1
-/* ChoralRoot's second core (cr_cpu1.h, docs/DUALCORE.md): part 1's render as core 1's job, into its own buffers.
- * It touches trk[1] (its voices, its LFO's value, its patch, P_E0..7 during an engine fade), its engine's state
- * (eng_state[1], the engine's per-part arrays, fm6_core.c's second scratch) and these; nothing else */
-static int32_t c1_buf[CTL] __attribute__((section(".pool"))), c1_side[CTL] __attribute__((section(".pool")));
-static uint8_t c1_side_on;
-static uint32_t c1_nr;
-static int32_t c1_lfo[2];                               /* the parts' LFO values before this block's tick */
-static void c1_part1_job(uint32_t n)
+/* The second core (cr_cpu1.h, docs/DUALCORE.md): the parts in CR_C1_PARTS render as core 1's job (CoralFlower: the
+ * chords and the LAYER), the others on core 0 meanwhile, each into its own buffers. A part on core 1 touches its
+ * track (its voices, its LFO's value, its patch, P_E0..7 during an engine fade), its engine's state (eng_state, the
+ * engine's per-part arrays, fm6_core.c's second scratch: CR_C1_IDX) and these; nothing else */
+static int32_t sp_buf[MIX_NPART][CTL] __attribute__((section(".pool"))), sp_side[MIX_NPART][CTL]
+    __attribute__((section(".pool")));
+static uint8_t sp_side_on[MIX_NPART];
+static uint32_t sp_nr[MIX_NPART];
+static int32_t sp_lfo[MIX_NPART];                       /* the parts' LFO values before this block's tick */
+static void split_render(uint32_t p, uint32_t n)
 {
-    uint32_t t0 = cr_dbg.prof_on ? cr_prof_now() : 0u;
-    c1_nr = track_render_x(&trk[1], c1_buf, c1_side, &c1_side_on, n, &c1_lfo[1]);
+#if CF_VLOAD
+    uint32_t t0 = VL_NOW();
+#endif
+    sp_nr[p] = track_render_x(&trk[p], sp_buf[p], sp_side[p], &sp_side_on[p], n, &sp_lfo[p]);
+#if CF_VLOAD
+    vl_part(&trk[p], VL_NOW() - t0);                    /* (its own part's slots: no other core writes them) */
+#endif
+}
+static void c1_parts_job(uint32_t n)
+{
+    uint32_t t0 = cr_dbg.prof_on ? cr_prof_now() : 0u, p;
+    for (p = 0; p < MIX_NPART; p++)
+        if (CR_C1_PARTS >> p & 1u)
+            split_render(p, n);
     if (cr_dbg.prof_on)
-        cr_dbg.cur[CRP_PART1] += cr_prof_less(cr_prof_now() - t0);
+        cr_dbg.cur[CRP_PART1] += cr_prof_less(cr_prof_now() - t0);   /* (the slot "part1": core 1's work) */
 }
 /* the split is one core's samples bit for bit unless part 0's render draws from the shared generator itself
  * (PHYS: a model change under a note) or both parts play VOICE (one breath-noise generator, eng_formant.c): then
@@ -1185,37 +1199,57 @@ static int c1_split_ok(void)
 #endif                                             /* (ChoralRoot since 0.18: no PHYS, FELUCCA_PHYS 0) */
     return !(e0 == &ENG_FORMANT && e1 == &ENG_FORMANT);
 }
-/* parts 0 and 1: everything shared first on core 0 (the matrices, the LFOs: their draws from the shared generator in
- * one core's order), part 1 to core 1, part 0 here, then both mixed in one core's order */
+/* every part: everything shared first on core 0, in one core's order (the matrices; the LFOs, whose draws from the
+ * shared generator keep their sequence), core 1's parts handed over, core 0's rendered here, then all mixed in one
+ * core's order, so the samples are one core's bit for bit */
 static void mix_parts_split(uint32_t n)
 {
-    track_t *t0 = &trk[0], *t1 = &trk[1];
-    uint32_t nr0;
+    uint32_t p;
     int ran;
     CR_PROF(CRP_FX);
-    mod_begin(t0);
-    c1_lfo[0] = mulq15(t0->lfo_val, t0->lfo_fade);
-    track_lfo_tick(t0);
-    mod_begin(t1);
-    c1_lfo[1] = mulq15(t1->lfo_val, t1->lfo_fade);
-    track_lfo_tick(t1);
+    for (p = 0; p < MIX_NPART; p++) {
+        mod_begin(&trk[p]);
+        sp_lfo[p] = mulq15(trk[p].lfo_val, trk[p].lfo_fade);
+        track_lfo_tick(&trk[p]);
+    }
     cr_c1_split = 1;
-    ran = cr_c1_check() && cr_c1_run(c1_part1_job, n);   /* (a second misread, a fault: given up) */
-    CR_PROF_SKIP();                                     /* (the host's stub ran it here: counted as part1) */
-    nr0 = track_render_x(t0, part_buf, part_side, &part_side_on, n, &c1_lfo[0]);
+    ran = cr_c1_check() && cr_c1_run(c1_parts_job, n);   /* (a second misread, a fault: given up) */
+    CR_PROF_SKIP();                                     /* (the host's stub ran it here: counted as core 1's) */
+    {
+#ifdef EMU_WEB
+        uint64_t a = emu_split_clock ? emu_split_clock() : 0u;   /* (the emulator's perf: what core 0 does meanwhile) */
+#endif
+        for (p = 0; p < MIX_NPART; p++)
+            if (!(CR_C1_PARTS >> p & 1u))
+                split_render(p, n);
+#ifdef EMU_WEB
+        if (emu_split_clock) {
+            emu_split_c0 += emu_split_clock() - a;
+            emu_split_reads += 2u;
+        }
+#endif
+    }
     CR_PROF(CRP_PART0);
-    if (ran && cr_c1_wait())                            /* 8 ms or a fault: core 1 held for good (C1_GAVE_UP),
+    {
+#if CF_VLOAD
+        uint32_t w0 = VL_NOW();
+#endif
+        if (ran && cr_c1_wait())                        /* 8 ms or a fault: core 1 held for good (C1_GAVE_UP),
                                                          * core 0 does it */
-        ran = 0;
+            ran = 0;
+#if CF_VLOAD
+        vl_wait_ticks += VL_NOW() - w0;                 /* (core 0 idle: not its load, voice.c vl_cap) */
+#endif
+    }
     CR_PROF(CRP_WAIT);
     cr_c1_split = 0;
     if (ran)
         cr_dbg.c1_jobs++;
     else
-        c1_part1_job(n);
+        c1_parts_job(n);
     CR_PROF_SKIP();
-    mix_part_out(t0, part_buf, part_side, part_side_on, nr0, n);
-    mix_part_out(t1, c1_buf, c1_side, c1_side_on, c1_nr, n);
+    for (p = 0; p < MIX_NPART; p++)
+        mix_part_out(&trk[p], sp_buf[p], sp_side[p], sp_side_on[p], sp_nr[p], n);
 }
 #endif
 
@@ -1266,7 +1300,7 @@ static void mix_block(int32_t *out, uint32_t n)
 #if CR_CPU1
     if (cr_dualcore_active() && c1_split_ok()) {
         mix_parts_split(n);
-        i = 2;
+        i = MIX_NPART;
     }
 #endif
     for (; i < MIX_NPART; i++)

@@ -96,9 +96,13 @@ static void cf_boot_note(void);    /* as coralflower.c */
                                                          * asked (EMU_CHORUS=mono: emu_fw.c, tools/emu/classic_exact.sh) */
 #endif
 #ifndef CR_CPU1
-#define CR_CPU1 1                                     /* as choralroot.c: the bass part as the second core's job; here the
-                                                         * stub core (firmware/src/cr_cpu1.h) runs it when handed */
+#define CR_CPU1 1                                     /* as coralflower.c: the second core's job; here the stub core
+                                                         * (firmware/src/cr_cpu1.h) runs it when handed */
 #endif
+#ifndef CR_C1_OFF_DEFAULT
+#define CR_C1_OFF_DEFAULT 0                           /* as coralflower.c: the second core from power-on */
+#endif
+#define CR_C1_PARTS ((1u << 0) | (1u << 2))           /* as coralflower.c: core 1 renders the chords and the LAYER */
 #define mix_block fx_mix_block                        /* fx.c's mix; audio.c gets ChoralRoot's below */
 #ifndef FM6_POLY
 #define FM6_POLY 8                                    /* as choralroot.c: FM6 capped at 8 voices (docs/FM6.md) */

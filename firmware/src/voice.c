@@ -92,6 +92,8 @@ static uint16_t vl_all;                                 /* .. and the whole half
 static uint32_t vl_aside_ticks;                         /* this half's time of a sound that gives way by itself
                                                          * (CoralFlower's power-on sound, cf_fx.c cf_boot_yield) */
 static uint16_t vl_aside;                               /* .. the last half's, us: not counted against the parts */
+static uint32_t vl_wait_ticks;                          /* this half's time core 0 waited for core 1 (fx.c) */
+static uint16_t vl_wait;                                /* .. the last half's, us: core 0 idle, no part's load */
 
 static uint32_t vl_mark_of(const track_t *t)
 {
@@ -109,14 +111,24 @@ static uint32_t vl_cost_of(const track_t *t)
 /* a VA part's voices for now: what fits beside the others' last half */
 static uint32_t vl_cap(const track_t *t)
 {
-    uint32_t p = (uint32_t)(t - trk), other, k;
+    uint32_t p = (uint32_t)(t - trk), other, k, q;
+    int32_t o;
     if (p >= NPART)
         return VA_POLY;                                 /* (the tail: what it took along) */
-    other = vl_all - vl_us[p] - vl_aside;
+    o = (int32_t)vl_all - vl_wait - vl_aside;           /* core 0's own time, less what is not counted */
 #if CF_NTAIL
-    other -= vl_us[NTRK];
+    o -= vl_us[NTRK];
 #endif
-    other = other > vl_all ? 0u : other;                /* (wrapped: the parts' sum past the half's) */
+#if CR_CPU1
+    if (cr_dualcore_active() && (CR_C1_PARTS >> p & 1u)) {   /* core 1's part: core 0's work besides its parts (before
+                                                         * and after the job), and core 1's other parts */
+        for (q = 0; q < NPART; q++)
+            o += (CR_C1_PARTS >> q & 1u) ? (q != p ? vl_us[q] : 0) : -(int32_t)vl_us[q];
+    } else
+#endif
+        o -= vl_us[p];
+    (void)q;
+    other = o > 0 ? (uint32_t)o : 0u;                   /* (below 0: the parts' sum past the half's) */
     k = other < VL_TARGET ? (VL_TARGET - other) / vl_cost_of(t) : 0u;
     return k < VL_MIN ? VL_MIN : k > VA_POLY ? VA_POLY : k;
 }
@@ -148,12 +160,14 @@ static uint32_t voice_units(const track_t *t)
     return e->units ? e->units(t) : trk_nvoice(t) > NPOLY ? 1u : 2u;
 }
 
-/* the budget a part shares: all parts' one (Felucca, one core), or with the second core alive (cr_cpu1.h) part 1's own
- * and part 0's (with parts 2..3, which ChoralRoot leaves silent): each VBUDGET units */
+/* the budget a part shares: all parts' one (Felucca, one core), or with the second core alive (cr_cpu1.h) one per
+ * core, CR_C1_PARTS's and the others': each VBUDGET units */
+#ifndef VB_SAME
 #if CR_CPU1
-#define VB_SAME(a, b) (!cr_dualcore_active() || ((a) == 1u) == ((b) == 1u))
+#define VB_SAME(a, b) (!cr_dualcore_active() || (CR_C1_PARTS >> (a) & 1u) == (CR_C1_PARTS >> (b) & 1u))
 #else
 #define VB_SAME(a, b) 1
+#endif
 #endif
 static uint32_t voices_busy_of(const track_t *self)        /* budget units of the sounding voices (not fading) of the
                                                          * parts that share self's budget */
@@ -372,6 +386,8 @@ static void vl_half(uint32_t us, uint32_t ticks_per_us)
     vl_all = (uint16_t)(us > 0xFFFFu ? 0xFFFFu : us);
     vl_aside = (uint16_t)(vl_aside_ticks / ticks_per_us > 0xFFFFu ? 0xFFFFu : vl_aside_ticks / ticks_per_us);
     vl_aside_ticks = 0;
+    vl_wait = (uint16_t)(vl_wait_ticks / ticks_per_us > 0xFFFFu ? 0xFFFFu : vl_wait_ticks / ticks_per_us);
+    vl_wait_ticks = 0;
     for (p = 0; p < NPART; p++) {
         track_t *t = &trk[p];
         voice_t *old = 0;

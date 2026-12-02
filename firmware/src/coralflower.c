@@ -78,6 +78,11 @@ static void cf_boot_note(void);            /* (cf_fx.c) */
 #ifndef CR_CPU1
 #define CR_CPU1 1
 #endif
+#ifndef CR_C1_OFF_DEFAULT
+#define CR_C1_OFF_DEFAULT 0      /* cr_cpu1.h: the second core works from power-on (no Options page here) */
+#endif
+#define CR_C1_PARTS ((1u << 0) | (1u << 2))   /* fx.c: core 1 renders the chords and the LAYER; core 0 the bass,
+                                  * the drums, the tail, the effects and the master */
 #ifndef CV_ROWS
 #define CV_ROWS 120u             /* gfx.c's canvas: CoralFlower's framebuffer lives in it (cf_fb.c) */
 #endif

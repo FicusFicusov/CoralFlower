@@ -82,7 +82,13 @@ static cr_dbg_t cr_dbg;
 /* Options > Dual Core Off (settings v12, the default; read by cr_settings_boot before cr_c1_boot): core 1 is never
  * started this power-on, cr_dbg.c1 stays C1_OFF ("c1 off"), the shared budget. A change in Options waits for the next
  * power-on. 1 until the record says On: a build without the settings (or a boot that never reads them) is one core */
-static uint8_t cr_c1_off = 1;
+#ifndef CR_C1_OFF_DEFAULT
+#define CR_C1_OFF_DEFAULT 1
+#endif
+static uint8_t cr_c1_off = CR_C1_OFF_DEFAULT;
+#ifndef CR_C1_PARTS
+#define CR_C1_PARTS (1u << 1)        /* the parts core 1 renders (fx.c mix_parts_split): ChoralRoot's bass */
+#endif
 static const char *const CRP_NAME[CRP_N] = {"tick", "part0", "part1", "fx", "master", "wait"};
 static const char *const CRX_NAME[CRX_N] = {"down", "delay", "reverb", "up"};
 
@@ -141,12 +147,40 @@ static int cr_c1_run(void (*fn)(uint32_t), uint32_t arg)
 {
     cr_c1_fn = fn;
     cr_c1_arg = arg;
-    if (!cr_c1_test_hang && !cr_c1_test_late)
+    if (!cr_c1_test_hang && !cr_c1_test_late) {
+#ifdef EMU_WEB
+        uint64_t a = emu_split_clock ? emu_split_clock() : 0u, b;   /* (the emulator's perf: core 1's share) */
         fn(arg);
+        if (emu_split_clock) {
+            b = emu_split_clock();
+            emu_split_c1 += b - a;
+            emu_split_reads += 2u;
+            if (emu_split_shift) {                      /* CF_LOADMODEL: the job ran beside core 0, not before it: its
+                                                         * time off the ISR's clock, what core 0 waits for back at the
+                                                         * wait (cr_c1_wait_core) */
+                emu_split_shift((int64_t)(b - a));
+                emu_split_job = b - a;
+                emu_split_end = b;
+            }
+        }
+#else
+        fn(arg);
+#endif
+    }
     return 1;
 }
 static int cr_c1_wait_core(void)
 {
+#ifdef EMU_WEB
+    if (emu_split_job && emu_split_clock && emu_split_shift) {   /* (CF_LOADMODEL: core 0 waits for the rest of the
+                                                         * job) */
+        uint64_t mine = emu_split_clock() - emu_split_end;
+        emu_split_reads++;
+        if (emu_split_job > mine)
+            emu_split_shift(-(int64_t)(emu_split_job - mine));
+        emu_split_job = 0;
+    }
+#endif
     if (cr_c1_test_faults)
         return -2;
     if (cr_c1_test_hang)
@@ -225,9 +259,10 @@ static int cr_c1_wait(void)
     }
     return rc;
 }
-/* this block: part 1 renders as core 1's job (its own scratch where an engine has shared scratch: fm6_core.c) */
+/* this block: the parts in CR_C1_PARTS render as core 1's job (their own scratch where an engine has shared scratch:
+ * fm6_core.c) */
 static volatile uint8_t cr_c1_split;
-#define CR_C1_IDX(t) (cr_c1_split && (t) == &trk[1])
+#define CR_C1_IDX(t) (cr_c1_split && (t) >= trk && (t) < trk + NPART && (CR_C1_PARTS >> ((t) - trk) & 1u))
 #define CR_PROF_START() do { if (cr_dbg.prof_on) cr_dbg.mark = cr_prof_now(); } while (0)
 #define CR_PROF_SKIP() do { if (cr_dbg.prof_on) cr_dbg.mark = cr_prof_now(); } while (0)   /* (not counted) */
 #define CR_PROF(k) do { if (cr_dbg.prof_on) { uint32_t t_ = cr_prof_now(); cr_dbg.cur[k] += cr_prof_less(t_ - cr_dbg.mark); \
