@@ -199,6 +199,29 @@ static void run_ms(void)                          /* one millisecond of emu.c's 
 }
 
 static float out_l[1024], out_r[1024];
+/* a backup's objects into the flash (cf_headless "restore FILE": records of id, length, data, little-endian u32s),
+ * as the device's restore writes them; a run's flash image then holds the user's patterns and sounds */
+WEB_EXPORT int web_restore(const uint8_t *b, uint32_t len)
+{
+    uint32_t off = 0, n = 0;
+    while (off + 8u <= len) {
+        uint32_t id = b[off] | b[off + 1] << 8 | b[off + 2] << 16 | (uint32_t)b[off + 3] << 24;
+        uint32_t sz = b[off + 4] | b[off + 5] << 8 | b[off + 6] << 16 | (uint32_t)b[off + 7] << 24;
+        off += 8u;
+        if (off + sz > len)
+            return -1;
+        /* (cf_backup.c crb_obj: the backup's ids to storage.c's objects) */
+        uint32_t ob = id == 30u ? CF_SET_OBJ : id == 31u ? OBJ_CFLOOP : id >= 60u ? OBJ_CFTWK0 + id - 60u
+                    : id == 59u ? OBJ_CFPSND : id >= 56u ? OBJ_CFEDIT0 + id - 56u : id >= 50u ? OBJ_CFSEQ0 + id - 50u
+                    : id == 8u ? OBJ_FM6BANK : id == 9u ? OBJ_VASTORE : id >= 10u ? OBJ_FM6STORE0 + id - 10u
+                    : OBJ_UPRESET0 + id - 6u;
+        if (sz && st_put(ob, b + off, sz, ST_WHOLE))
+            return -2 - (int)id * 100;
+        off += sz;
+        n++;
+    }
+    return (int)n;
+}
 WEB_EXPORT float *web_out_l(void) { return out_l; }
 WEB_EXPORT float *web_out_r(void) { return out_r; }
 

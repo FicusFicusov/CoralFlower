@@ -37,6 +37,7 @@ extern float *web_out_r(void);
 extern uint8_t *web_flash_stage(void);
 extern void web_flash_stage_len(uint32_t n);
 extern uint8_t *web_flash(void);
+extern int web_restore(const uint8_t *b, uint32_t len);
 extern uint32_t web_flash_size(void);
 
 static const char *const BTN[14] = {"FX", "SEL", "ENV", "LFO", "EDIT", "GLO", "HOME", "SAVE", "ARP", "SEQ", "PLAY",
@@ -254,6 +255,13 @@ int main(int argc, char **argv)
                 web_perf_reset();
             else
                 web_perf_print(a);
+        } else if (!strcmp(cmd, "restore")) {      /* restore FILE: a backup's objects (tools/backup_objects.py) */
+            FILE *rf = fopen(a, "rb");
+            static uint8_t rb[1u << 20];
+            uint32_t rn = rf ? (uint32_t)fread(rb, 1, sizeof rb, rf) : 0u;
+            if (rf)
+                fclose(rf);
+            printf("restore %s: %d objects\n", a, web_restore(rb, rn));
         } else if (!strcmp(cmd, "dump")) {
             uint32_t on = 0, c;
             web_dump();

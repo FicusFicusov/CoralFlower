@@ -113,8 +113,8 @@ static uint32_t vl_cost_of(const track_t *t)
                                                          * the unit ~1.9x the model: 2902 us x 1.9 / 2000) */
 }
 
-/* a VA part's voices for now: what fits beside the others' last half */
-static uint32_t vl_cap(const track_t *t)
+/* a part's voices for now: what fits beside the others' last half, before any limit */
+static uint32_t vl_room(const track_t *t)
 {
     uint32_t p = (uint32_t)(t - trk), other, k, q;
     int32_t o;
@@ -135,6 +135,15 @@ static uint32_t vl_cap(const track_t *t)
     (void)q;
     other = o > 0 ? (uint32_t)o : 0u;                   /* (below 0: the parts' sum past the half's) */
     k = other < VL_TARGET ? (VL_TARGET - other) / vl_cost_of(t) : 0u;
+    return k;
+}
+/* a VA part's voices for now */
+static uint32_t vl_cap(const track_t *t)
+{
+    uint32_t p = (uint32_t)(t - trk), k;
+    if (p >= NPART)
+        return VA_POLY;                                 /* (the tail: what it took along) */
+    k = vl_room(t);
     return k < VL_MIN ? VL_MIN : k > VL_MAXV ? VL_MAXV : k;
 }
 #endif
@@ -147,8 +156,16 @@ static uint32_t trk_nvoice(const track_t *t)
 {
 #if defined(CF_CHORD_POLY) && CR_CPU1
     const engine_t *e = ENGINES[t->engine];
-    if (t == &trk[0] && cr_dualcore_active() && t->engine != ENGI_DRUM)
-        return CF_CHORD_POLY < e->poly ? CF_CHORD_POLY : e->poly;
+    if (t == &trk[0] && cr_dualcore_active() && t->engine != ENGI_DRUM) {
+        uint32_t k = CF_CHORD_POLY < e->poly ? CF_CHORD_POLY : e->poly;
+#if CF_VLOAD
+        uint32_t r = vl_room(t);                        /* (core 1's time on the unit, its flash reads and all: as many
+                                                         * as it renders in time, never fewer than the other parts') */
+        r = r < CF_PART_POLY ? CF_PART_POLY : r;
+        k = r < k ? r : k;
+#endif
+        return k;
+    }
 #endif
     return trk_nvoice_part(t);
 }
