@@ -458,7 +458,7 @@ static uint32_t crb_put(const uint8_t *a, uint32_t n)
  * values in this order. Only the window's longest half restarts with each read */
 static void crb_audio_stats(void)
 {
-    uint32_t v[44], k = 0, i;
+    uint32_t v[48], k = 0, i;
     v[k++] = fm1_ms;
     v[k++] = felucca_dbg.halves;
     v[k++] = felucca_dbg.late;
@@ -492,10 +492,10 @@ static void crb_audio_stats(void)
         v[k++] = vl_non_max[i];
         vl_non_max[i] = 0;
     }
-    v[k++] = vl_evt_max;                                /* the step's burst: events + MIDI in, the players, note-offs */
-    v[k++] = vl_seq_max;
-    v[k++] = vl_off_max;
-    vl_evt_max = vl_seq_max = vl_off_max = 0;
+    for (i = 0; i < VLS_N && k < NELEM(v); i++) {       /* the step's burst by segment (voice.c VLS_) */
+        v[k++] = vl_seg_max[i];
+        vl_seg_max[i] = 0;
+    }
     while (k < NELEM(v))
         v[k++] = 0;
     crb_b(1); crb_b(NELEM(v));

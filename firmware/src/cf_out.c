@@ -786,20 +786,25 @@ static void cf_audio_block(uint32_t n)
 {
     uint32_t w = cf_evq_w;
 #if CF_VLOAD
-    uint32_t t0 = VL_NOW(), t1;
+    uint32_t t0 = VL_NOW(), t1, t2;
+#define CF_SEG(k) do { t2 = VL_NOW(); vl_seg_ticks[k] += t2 - t1; t1 = t2; } while (0)
+#else
+#define CF_SEG(k) ((void)0)
 #endif
     if (!cf_ready)
         return;
+#if CF_VLOAD
+    t1 = t0;
+#endif
     while (cf_evq_r != w) {
         cf_apply(&cf_evq[cf_evq_r % CF_EVQ]);
         cf_evq_r++;
     }
+    CF_SEG(VLS_EVQ);                             /* (voice.c: 85 AUDIO STATS, where a step's burst goes) */
     cf_clock_mode();
+    CF_SEG(VLS_MODE);
     cf_midi_in();
-#if CF_VLOAD
-    t1 = VL_NOW();
-    vl_evt_ticks += t1 - t0;                     /* (voice.c: 85 AUDIO STATS, where a step's burst goes) */
-#endif
+    CF_SEG(VLS_MIDI);
     cf_ms_rem += n * 1000u;
     while (cf_ms_rem >= FS) {
         cf_ms_rem -= FS;
@@ -810,21 +815,24 @@ static void cf_audio_block(uint32_t n)
         cf_clock_tick(n);
         cfa_tick(n);
         sqp_arp_tick(n);
+        CF_SEG(VLS_PLAY);
         sqp_tick(n, 0);                          /* recording observes input even between clock subdivisions */
+        CF_SEG(VLS_SEQ);
     } else {
         if (cfp_cfg.clock_in)
             cf_clock_tick(n);                   /* keep source availability current during local playback */
         cfa_tick(n);
         sqp_arp_tick(n);
         sqp_pre_watch();
+        CF_SEG(VLS_PLAY);
         sqp_tick(n, 0);
+        CF_SEG(VLS_SEQ);
         dmp_tick(n, 0);
         cfm_tick(n, 0);
     }
     cf_clock_out();
-#if CF_VLOAD
-    vl_seq_ticks += VL_NOW() - t1;
-#endif
+    CF_SEG(VLS_PLAY);
+#undef CF_SEG
 }
 
 /* ---------------------------------------------------- what the UI reads --- */

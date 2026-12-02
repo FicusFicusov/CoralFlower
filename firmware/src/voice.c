@@ -101,9 +101,11 @@ static uint32_t vl_wait_ticks;                          /* this half's time core
 static uint32_t vl_fx_ticks;                            /* this half's effects chain time (cf_fxq.c), core 1's mostly */
 static uint32_t vl_non_ticks[NPART];                    /* this half's note-on time per part (trk_note_on) */
 static uint16_t vl_non_max[NPART];
-static uint32_t vl_evt_ticks, vl_seq_ticks, vl_off_ticks;   /* this half's events + MIDI in, the players' ticks, the
-                                                         * note-offs (cf_out.c cf_audio_block, trk_note_off) */
-static uint16_t vl_evt_max, vl_seq_max, vl_off_max;     /* .. the longest half's, us, since the last read */                      /* .. the longest half's, us, since the last read (85 AUDIO
+enum { VLS_EVQ, VLS_MODE, VLS_MIDI, VLS_SEQ, VLS_PLAY, VLS_OFF, VLS_N };   /* the step's burst (cf_out.c cf_audio_block):
+                                                         * UI events, clock mode, MIDI in, the sequencer, the other
+                                                         * players, the note-offs (trk_note_off) */
+static uint32_t vl_seg_ticks[VLS_N];                    /* .. this half's */
+static uint16_t vl_seg_max[VLS_N];                      /* .. the longest half's, us, since the last read */                      /* .. the longest half's, us, since the last read (85 AUDIO
                                                          * STATS: where a step's burst goes) */
 static uint16_t vl_fx;                                  /* .. the last half's, us */
 static uint16_t vl_wait;                                /* .. the last half's, us: core 0 idle, no part's load */
@@ -447,9 +449,8 @@ static void vl_half(uint32_t us, uint32_t ticks_per_us)
     }
 #define VL_MAX(m, t) do { uint32_t u_ = (t) / ticks_per_us; if (u_ > (m)) (m) = (uint16_t)(u_ > 0xFFFFu ? 0xFFFFu : u_); \
                           (t) = 0; } while (0)
-    VL_MAX(vl_evt_max, vl_evt_ticks);
-    VL_MAX(vl_seq_max, vl_seq_ticks);
-    VL_MAX(vl_off_max, vl_off_ticks);
+    for (p = 0; p < VLS_N; p++)
+        VL_MAX(vl_seg_max[p], vl_seg_ticks[p]);
 #undef VL_MAX
     for (p = 0; p < NPART; p++) {
         track_t *t = &trk[p];
@@ -867,7 +868,7 @@ static void trk_note_off(track_t *t, uint32_t note)  /* (timed: vl_off_ticks) */
 #if CF_VLOAD
     uint32_t t0 = VL_NOW();
     trk_note_off_now(t, note);
-    vl_off_ticks += VL_NOW() - t0;
+    vl_seg_ticks[VLS_OFF] += VL_NOW() - t0;
 #else
     trk_note_off_now(t, note);
 #endif
