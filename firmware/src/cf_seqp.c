@@ -344,6 +344,35 @@ static uint32_t sqp_drum_tick(const sq_pat_t *p, uint32_t i)
 
 /* track tk at place u of the bar now (1/24 of a beat; the drums: their step h): what begins there sounds. A track
  * shorter than the pattern plays its own bars round (sq_trk_bar) */
+/* A step that follows HOME's key, resolved once (0.7.2-rc49): sq_resolve starts its chord model afresh (cf_chord_init
+ * clears it all), so its answer is the event's and the chord settings' alone. A pattern going round asks the same
+ * again each bar: the last SQR_N answers are kept with both, byte for byte, and a match is the very same answer
+ * (on the unit a resolve took 160-250 us of a step's burst). Settings or events that differ only miss */
+#define SQR_N 8u
+static struct {
+    sq_ev_t e, o;
+    cf_chord_cfg_t g;
+    uint8_t used, ok;
+} sqr[SQR_N] __attribute__((section(".pool")));
+static uint8_t sqr_next;
+static int sqp_resolve(const sq_ev_t *e, sq_ev_t *o)
+{
+    uint32_t i;
+    for (i = 0; i < SQR_N; i++)
+        if (sqr[i].used && !memcmp(&sqr[i].e, e, sizeof *e) && !memcmp(&sqr[i].g, &cfc.cfg, sizeof cfc.cfg))
+            break;
+    if (i == SQR_N) {
+        i = sqr_next++ % SQR_N;
+        sqr[i].e = *e;
+        sqr[i].g = cfc.cfg;
+        sqr[i].ok = (uint8_t)sq_resolve(&sqp.cm, e, &cfc.cfg, &sqr[i].o);
+        sqr[i].used = 1;
+    }
+    if (sqr[i].ok)
+        *o = sqr[i].o;
+    return sqr[i].ok;
+}
+
 static void sqp_fire_now(const sq_pat_t *p, uint32_t tk, uint32_t u)
 {
     uint32_t i, b = sqp.sb[tk], gt = 0;
@@ -380,7 +409,7 @@ static void sqp_fire_now(const sq_pat_t *p, uint32_t tk, uint32_t u)
         uint32_t off, j;
         if (e->trk != tk || e->bar != b || e->pos != u)
             continue;
-        if (p->follow && sq_resolve(&sqp.cm, e, &cfc.cfg, &now))   /* (the key HOME has now) */
+        if (p->follow && sqp_resolve(e, &now))   /* (the key HOME has now) */
             e = &now;
         off = e->len * sqp_bar_ticks() / SQ_U;   /* (how long: it may run on into the bars after) */
 #ifdef CF_TRACE
