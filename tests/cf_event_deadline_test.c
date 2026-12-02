@@ -29,7 +29,7 @@ static uint32_t log_irq_ticks, clock_irq_ticks;
 static uint32_t test_trace_ticks(void);
 static void clock_interrupt(void);
 #define CFD_TICKS() test_trace_ticks()
-static uint8_t voice_tight;
+static uint8_t voice_tight, voice_tight_c1;       /* (core.h: per core since 0.7.2-rc37) */
 static int fx_usb_fixed, fx_out_blk;
 static int32_t out_frac[2*CTL];
 static uint32_t fm1_ticks(void) { clock_interrupt(); return now; }
