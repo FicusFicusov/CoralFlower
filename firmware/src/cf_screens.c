@@ -53,22 +53,13 @@ static void snd_num(uint32_t idx, char *b)
     b[2] = (char)('0' + (idx + 1u) % 10u);
     b[3] = 0;
 }
-/* the top bar's sound: number, engine, name; the pattern's letter after it when the sound is that pattern's own
- * (0.5: PRESETS / SELECT then change the pattern's, not HOME's) */
-static void draw_top_sound(uint32_t part, int xmax)   /* xmax: where the chips on the right begin */
+/* Fit the engine and preset name before the transport indicators. */
+static void draw_top_sound(uint32_t part, int xmax)
 {
-    char num[4], l[2], nm[13];
-    int x = 4, own, room;
-    uint32_t cur = sq_cur_pat(), k;
-    own = cur < SQ_NPAT && part < 3u && cfps.r[cur][part].own;
-    l[0] = (char)('A' + cur % SQ_NPAT);
-    l[1] = 0;
-    snd_num(cf_snd_pos(part), num);
-    x += fb_text(&CF_FONT_UI, x, Y_TOP + 1, num, FL_INK3, 1) + 5;
-    /* the name as fits before the chips (ARP, SEQ, REC), the pattern's letter always after it; short of room the
-     * engine's label goes first, then the name's end */
+    char nm[13];
+    int x = 4, room = xmax - x;
+    uint32_t k;
     str_cpy(nm, cf_snd[part].name, sizeof nm);
-    room = xmax - x - (own ? 7 + fb_text_w(&CF_FONT_UI, l, 1) : 0);
     k = (uint32_t)fb_text_w(&CF_FONT_UI, cf_engine_name(cf_snd[part].engine), 1) + 5u;
     if (fb_text_w(&CF_FONT_UI, nm, 1) + (int)k <= room) {
         x += fb_text(&CF_FONT_UI, x, Y_TOP + 1, cf_engine_name(cf_snd[part].engine), C_SEC(1), 1) + 5;
@@ -76,11 +67,7 @@ static void draw_top_sound(uint32_t part, int xmax)   /* xmax: where the chips o
     }
     for (k = str_len(nm); k && fb_text_w(&CF_FONT_UI, nm, 1) > room; )
         nm[--k] = 0;
-    x += fb_text(&CF_FONT_UI, x, Y_TOP + 1, nm, FL_INK, 1) + 4;
-    if (own) {
-        fb_rect(x, Y_TOP + 5, 2, 2, FL_INK3);
-        fb_text(&CF_FONT_UI, x + 5, Y_TOP + 1, l, C_ACC(0), 1);
-    }
+    fb_text(&CF_FONT_UI, x, Y_TOP + 1, nm, FL_INK, 1);
 }
 
 #include "cf_views.c"                           /* (the heads, the pager, the central pictures) */
