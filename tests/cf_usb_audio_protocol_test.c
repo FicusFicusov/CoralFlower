@@ -231,6 +231,40 @@ static void feed_frames(uint32_t *sequence, uint32_t frames)
         ua_feed(stage, n, ua.r48); *sequence += n; frames -= n;
     }
 }
+
+static void take_during_frame_read(int write, uint32_t reg, uint32_t value)
+{
+    (void)value;
+    if (!write && reg == S_FRAME1) {
+        cf_usb_mock_access_hook = NULL;
+        take_capture(NULL);
+    }
+}
+
+static void capture_during_frame_read(void)
+{
+    begin("EP2 completion during a full-speed frame snapshot");
+    configure(); set_rate(48000); open_capture();
+    uint32_t seq = 1;
+    take_capture(NULL); tick();
+    feed_frames(&seq, 256);
+    for (unsigned i = 0; i < 8; i++) {
+        take_capture(NULL); tick(); feed_frames(&seq, 48);
+    }
+    CHECK(ua.cap_ready && !ua.cap_hold, "capture must be streaming before the in-flight take");
+    for (unsigned changed = 0; changed < 2u; changed++) {
+        if (changed) cf_usb_mock_reg_global[S_FRAME1]++;
+        uint32_t sends = cf_usb_mock_dma_sends[2];
+        cf_usb_mock_access_hook = take_during_frame_read;
+        ua_service();
+        CHECK(!cf_usb_mock_access_hook, "the host must take EP2 inside the frame read");
+        cf_usb_mock_access_hook = NULL;
+        CHECK((cf_usb_mock_reg_ep[2][1] & 1u) && cf_usb_mock_dma_sends[2] == sends + 1u,
+              "EP2 must be rearmed before returning, including on an unchanged frame");
+        feed_frames(&seq, 48);
+    }
+}
+
 static void capture_continuity(uint32_t rate)
 {
     begin(rate == 44100 ? "44.1kHz capture continuity and DMA ownership" : "48kHz capture continuity and DMA ownership");
@@ -419,6 +453,7 @@ static void clock_drift(unsigned rate,int ppm)
 int main(void)
 {
     descriptors(); controls(); capture_continuity(44100); capture_continuity(48000);
+    capture_during_frame_read();
     lifecycle(); midi_sysex(); stereo_resampler();flash_blackout(3);flash_blackout(45);
     clock_drift(44100,400);clock_drift(44100,-1000);clock_drift(44100,1000);
     clock_drift(48000,400);clock_drift(48000,-1000);clock_drift(48000,1000);

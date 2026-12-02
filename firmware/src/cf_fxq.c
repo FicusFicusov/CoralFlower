@@ -6,8 +6,9 @@
  * in the same order, so the samples are one core's; the half's last block is finished at its end (audio.c), its
  * chain on core 0. Without a job (one core, a block that does not split) core 0 runs the chain itself, in fxq_done */
 #ifdef CF_FX_PIPE
-static void audio_tail(int32_t *out, uint32_t n);      /* (audio.c) */
+static void audio_tail(int32_t *dma, int32_t *out, uint32_t n);   /* (audio.c) */
 static int32_t fxq_l[CTL], fxq_r[CTL];
+static int32_t fxq_fin[2u * CTL];                      /* MASTER's Q15 apart from the DAC's half (audio_tail) */
 static int32_t *fxq_out;
 static uint32_t fxq_n;
 static volatile uint8_t fxq_on, fxq_fx;                /* a block waits; its chain has run */
@@ -34,9 +35,9 @@ static void fxq_done(void)                              /* the waiting block: it
     if (!fxq_fx)
         fxq_chain();
     CR_PROF(CRP_FXC);
-    out_master(fxq_out, fxq_l, fxq_r, (const int32_t *)0, fxq_n);
-    cf_click_mix(fxq_out, fxq_n);
-    audio_tail(fxq_out, fxq_n);
+    out_master(fxq_fin, fxq_l, fxq_r, (const int32_t *)0, fxq_n);
+    cf_click_mix(fxq_fin, fxq_n);
+    audio_tail(fxq_out, fxq_fin, fxq_n);
     fxq_on = 0;
 }
 #endif

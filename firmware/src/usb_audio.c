@@ -54,7 +54,7 @@ static struct {
     uint32_t armed_frame;
     uint32_t arm_last, arm_gap_max, arm_gap[3];       /* arm to arm (TIMER4 ticks): the longest; < 1.2, < 2.5, more ms */
     uint32_t open_at, open_ms, opens;                 /* the stream: opened at (fm1_ms), ms open in all, times opened */
-    uint32_t arm_calls;                               /* ungated arm checks (main.c ua_service_paced) */
+    uint32_t arm_calls;                               /* extra arm checks between full services */
     uint32_t take_bin[6], first_take_ms, first_take_max, open_close_ms, holds;   /* the host's takes after an
                                                  * open (50 ms bins); its first take; open to close; reads stopped */
     uint32_t pk528, pk540, pk_other, pk_other_last;   /* legacy field names: 44/45-frame packets at the selected channel count */
@@ -450,6 +450,7 @@ static void ua_hw_poll(void)
         ua_dbg.frame_last = f;
         ua_sof();
     }
+    /* A host IN can release EP2 during the frame read, even on the same SOF. */
     ua_tx_fill();
     if (usb.up)
         ua_tx_prepare();

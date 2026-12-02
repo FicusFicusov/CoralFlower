@@ -95,11 +95,8 @@ static inline void ua_isr_service(void)                 /* the recording's endpo
 #include "cf_usb_audio.c"
 #endif
 
-static void audio_tail(int32_t *out, uint32_t n)        /* a mixed block: the DAC's copy, USB, Q15 -> 24 bit */
+static void audio_usb(int32_t *out, uint32_t n)         /* the block's Q15 to the USB recording */
 {
-    uint32_t i;
-    if (fx_usb_fixed)                                   /* Options > USB Level = Fixed: USB took the full level, the */
-        usb_fixed_dac(out, n);                          /* DAC (speaker, headphones) gets MASTER's (fx.c) */
 #if FELUCCA_UAC
 #if defined(CF_UNIT)
     cf_usb_audio_capture(out, n);
@@ -122,22 +119,49 @@ static void audio_tail(int32_t *out, uint32_t n)        /* a mixed block: the DA
         fm1_irq_on();
     }
 #endif
+#else
+    (void)out;
+    (void)n;
 #endif
+}
+static void audio_dac(int32_t *dma, const int32_t *out, uint32_t n)   /* Q15 -> the DAC's 24-bit words, one pass */
+{
+    uint32_t i;
     for (i = 0; i < n; i++) {
+        uint32_t j = 2u * i;
+        int32_t l = out[j], r = out[j + 1u];
         if (i & 1u)
-            scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)out[2u * i];
-        out[2u * i] *= 1 << OUT_SHIFT;
-        out[2u * i + 1u] *= 1 << OUT_SHIFT;
+            scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)l;
+        if (fx_out_blk) {                               /* Output Clean (fx.c): the 7 bits under the Q15 sample */
+            dma[j] = l * (1 << OUT_SHIFT) + out_frac[j];
+            dma[j + 1u] = r * (1 << OUT_SHIFT) + out_frac[j + 1u];
+        } else {
+            dma[j] = l * (1 << OUT_SHIFT);
+            dma[j + 1u] = r * (1 << OUT_SHIFT);
+        }
     }
-    if (fx_out_blk)                                     /* Output Clean (fx.c): the 7 bits under the Q15 sample */
-        for (i = 0; i < 2u * n; i++)
-            out[i] += out_frac[i & (2u * CTL - 1u)];
+}
+/* A mixed block: the DAC's copy, USB, Q15 -> 24 bit. dma != out (CoralFlower, cf_fxq.c): the block was mixed apart,
+ * so the DAC's half only ever holds final words (after a late interrupt the DMA may already be reading it); they go
+ * first, then the USB recording, which the DAC does not wait for (GPT's 0.7.2-rc25). dma == out: in place, the
+ * recording first, as before */
+static void audio_tail(int32_t *dma, int32_t *out, uint32_t n)
+{
+    if (fx_usb_fixed)                                   /* Options > USB Level = Fixed: USB took the full level, the */
+        usb_fixed_dac(out, n);                          /* DAC (speaker, headphones) gets MASTER's (fx.c) */
+    if (dma != out) {
+        audio_dac(dma, out, n);
+        audio_usb(out, n);
+    } else {
+        audio_usb(out, n);
+        audio_dac(dma, out, n);
+    }
 }
 static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then the tail */
 {
     mix_block(out, n);
 #ifndef CF_FX_PIPE
-    audio_tail(out, n);                                 /* (CoralFlower: with the next block, fxq_done) */
+    audio_tail(out, out, n);                            /* (CoralFlower: with the next block, fxq_done) */
 #endif
 }
 

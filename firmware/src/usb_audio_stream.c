@@ -88,11 +88,12 @@ static struct {
     uint32_t cap_underruns, cap_overruns;
     uint32_t tx_packets, missed_frames;
     uint32_t poll_max_ticks, service_max_ticks;
-    int16_t cap[UA_CAP_RING * UA_CAP_CHANNELS];
+    int16_t cap[UA_CAP_RING * UA_CAP_CHANNELS] __attribute__((aligned(4)));
     /* 0.19, 48 kHz (behind the ring: what was here keeps its place) */
     uint8_t r48;                                /* the host's rate (SET_CUR, ua_rate_set): 1 = 48 kHz; 0 = 44.1 kHz,
                                                  * also after a bus reset or a new configuration (ua_reset) */
     uint8_t rs_on;                              /* the resampler's history is this stream's (0: it starts from silence) */
+    uint8_t cap_recover;                        /* stereo 48 kHz: a live stream reached its last two packets */
     uint32_t rs_ph;                             /* the next output frame's phase, 0..159 */
     uint32_t rate_sets, rate_changes;           /* SET_CUR sampling-frequency requests; those that changed the rate */
     uint32_t rs_blocks, rs_ticks, rs_max_ticks; /* blocks resampled; their time (usb_audio.c ua_block48: halved with
@@ -109,6 +110,7 @@ static void ua_cap_reset(void)
     ua.cw = ua.cr = ua.cap_frac = 0;
     ua.cap_nudge = 0;
     ua.cap_pend = 0;
+    ua.cap_recover = 0;
     ua.cap_ready = 0;
     ua.cap_fill_q8 = UA_CAP_TARGET * 256;
 }
@@ -151,6 +153,7 @@ static void ua_sof(void)
 static uint32_t ua_transmit(uint8_t *p)
 {
     uint32_t i, n, take = 0;
+    const uint32_t stereo48 = UA_CAP_CHANNELS == 2u && ua.r48;
     if (ua.r48)
         n = UA_FRAMES48;                        /* 48 frames a ms: no pattern */
     else {
@@ -160,16 +163,31 @@ static uint32_t ua_transmit(uint8_t *p)
         if (n > UA_MAX_FRAMES)
             n = UA_MAX_FRAMES;                  /* (the pattern keeps it at 45: belt and braces) */
     }
-    if (!ua.cap_ready && ua.cw - ua.cr >= UA_CAP_TARGET)
-        ua.cap_ready = 1;
+    if (!ua.cap_ready) {
+        /* On initial open, wait for the full prime. After a live starvation,
+         * resume as soon as we have a packet; the unconsumed frames still lead it. */
+        uint32_t prime = ua.cap_recover ? UA_FRAMES48 : UA_CAP_TARGET;
+        if (ua.cw - ua.cr >= prime)
+            ua.cap_ready = 1;
+    }
     if (ua.cap_ready) {                         /* the drift: one frame more or fewer, rarely, on a 44 or a 45 */
         uint32_t f = ua.cw - ua.cr;
-        if (ua.cap_nudge < UA_NUDGE_EVERY)
+        /* With two packets left, the regular one-frame nudge every eleven
+         * packets can lose ground to missed synth halves. Once observed, use
+         * legal 47-frame packets below the original prime for this stream. */
+        if (stereo48 && f <= 2u * UA_FRAMES48)
+            ua.cap_recover = 1;
+        if (f >= UA_CAP_TARGET + UA_FRAMES48)
+            ua.cap_recover = 0;
+        if (ua.cap_recover && f < UA_CAP_TARGET &&
+            (ua.cap_nudge >= 2u || f == UA_FRAMES48 - 1u))
+            ua.cap_pend = -1;                   /* up to one frame per three packets in recovery */
+        else if (ua.cap_nudge < UA_NUDGE_EVERY)
             ua.cap_nudge++;
         else if (!ua.cap_pend && (f > UA_FILL_HI || f < UA_FILL_LO))
             ua.cap_pend = f > UA_FILL_HI ? 1 : -1;
         if (ua.r48) {                           /* (48 kHz: every packet is a 48, so the next one takes it) */
-            if (ua.cap_pend) {
+            if (ua.cap_pend && (!stereo48 || f >= UA_FRAMES48 - 1u)) {
                 if (ua.cap_pend > 0) {
                     n++;
                     ua.cap_nudges_up++;
@@ -198,9 +216,28 @@ static uint32_t ua_transmit(uint8_t *p)
         else {
             CFD_EVENT(CFD_USB, CFD_USB_RING, 1, ua.cw - ua.cr, n);
             ua.cap_underruns++;
-            ua_cap_reset();
+            if (stereo48) {
+                /* Emit whole 1 ms silence packets during the gap, retaining
+                 * the partial packet in FIFO order. Count once per episode. */
+                ua.cap_recover = 1;
+                ua.cap_ready = 0;
+            } else {
+                ua_cap_reset();
+            }
         }
     }
+#if UA_CAP_CHANNELS == 2u && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    /* The DMA slots are word aligned. Each little-endian stereo frame is one word. */
+    if (take && !((uintptr_t)p & 3u)) {
+        for (i = 0; i < n; i++) {
+            uint32_t pos = (ua.cr + i) & (UA_CAP_RING - 1u);
+            __builtin_memcpy(__builtin_assume_aligned(p + 4u * i, 4),
+                             __builtin_assume_aligned(ua.cap + 2u * pos, 4), 4);
+        }
+        ua.cr += n;
+        return n * 4u;
+    }
+#endif
     for (i = 0; i < n; i++) {
         uint32_t ch;
         uint8_t *o = p + i * UA_CAP_CHANNELS * 2u;
@@ -233,6 +270,17 @@ static inline __attribute__((always_inline)) void ua_feed(const int16_t *stage, 
         ua.cap_overruns++;
         ua_cap_reset();
     }
+#if UA_CAP_CHANNELS == 2u
+    if (!((uintptr_t)stage & 3u)) {
+        for (i = 0; i < n; i++) {
+            uint32_t pos = (ua.cw + i) & (UA_CAP_RING - 1u);
+            __builtin_memcpy(__builtin_assume_aligned(ua.cap + 2u * pos, 4),
+                             __builtin_assume_aligned(stage + 2u * i, 4), 4);
+        }
+        ua.cw += n;
+        return;
+    }
+#endif
     for (i = 0; i < n; i++) {
         uint32_t ci = ((ua.cw + i) & (UA_CAP_RING - 1u)) * UA_CAP_CHANNELS;
         for (ch = 0; ch < UA_CAP_CHANNELS; ch++)
@@ -249,12 +297,15 @@ static inline void ua_audio(const int16_t *stage, uint32_t n)   /* a 44.1 kHz bl
 /* ------------------------------------------------------------------------------------------------ 48 kHz --- */
 static inline int16_t ua_rs_sat(int32_t v)
 {
-    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+    v = v > 32767 ? 32767 : v;
+    return (int16_t)(v < -32768 ? -32768 : v);
 }
 
 #if UA_CAP_CHANNELS == 2u
 /* Stereo has its own two-accumulator FIR: a third channel would read into the
  * next frame and write beyond every stereo output, including the final one. */
+_Static_assert(UAC_FIR_MAX_L1 * 32768ull + (1u << (UAC_FIR_Q - 1)) <= 2147483647u,
+               "every partial stereo FIR sum must fit in a signed 32-bit accumulator");
 #define UA_TAP2(j) do { \
         int32_t t = c[(int32_t)(j) * step]; \
         a0 += (int64_t)t * w[(j) * 2u]; \
@@ -262,6 +313,7 @@ static inline int16_t ua_rs_sat(int32_t v)
     } while (0)
 static inline __attribute__((always_inline)) void ua_fir2(const int16_t *w, const int16_t *c, int32_t step, int16_t *o)
 {
+    /* pi32v2 fuses a signed multiply into a 64-bit accumulator. */
     int64_t a0 = 1 << (UAC_FIR_Q - 1), a1 = a0;
     UA_TAP2(0); UA_TAP2(1); UA_TAP2(2); UA_TAP2(3); UA_TAP2(4); UA_TAP2(5);
     UA_TAP2(6); UA_TAP2(7); UA_TAP2(8); UA_TAP2(9); UA_TAP2(10); UA_TAP2(11);

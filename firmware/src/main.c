@@ -45,10 +45,6 @@ static void ua_service_paced(uint32_t t0, int from_isr)
         ua_dbg.ovr_seen = ua.cap_overruns;
         ua_log(fm1_ms, 0xFF000000u | (ua.cap_overruns & 0xFFFFu));
     }
-    if (usb.up && usb.config && !usb.suspended && !USB_CDC_ON && ua.cap_alt && !ua_paused) {
-        ua_dbg.arm_calls++;                     /* every call, ungated: the packet slot freed -> the next one armed */
-        ua_tx_fill();                           /* (the frame bookkeeping stays paced, below) */
-    }
     if (!last_ua || gap >= 250u * FM1_TICKS_PER_US) {
         if (from_isr)
             ua_dbg.svc_isr++;
@@ -65,8 +61,15 @@ static void ua_service_paced(uint32_t t0, int from_isr)
         gap = fm1_ticks() - t0;
         if (gap > ua.service_max_ticks)
             ua.service_max_ticks = gap;
-    } else if (from_isr) {
-        ua_dbg.isr_gated++;
+    } else {
+        /* A full service already checks EP2 on both sides of its frame read (usb_audio.c ua_hw_poll); between
+         * them each call still refills a slot an IN released, so the next packet is armed */
+        if (usb.up && usb.config && !usb.suspended && !USB_CDC_ON && ua.cap_alt && !ua_paused) {
+            ua_dbg.arm_calls++;
+            ua_tx_fill();
+        }
+        if (from_isr)
+            ua_dbg.isr_gated++;
     }
 }
 #endif
