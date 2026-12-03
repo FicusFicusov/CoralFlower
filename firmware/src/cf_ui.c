@@ -141,7 +141,7 @@ static uint32_t cf_bt_hold_ms(void) { return cf_bt_action == CFBT_FORGET ? 2000u
 static void cf_bt_poll(void)
 {
     if (!cf_bt_hold) return;
-    if (cu.scr != SCR_GLO || cu.page[SCR_GLO] != 5u ||
+    if (cu.scr != SCR_GLO || cu.page[SCR_GLO] != GLO_OTG ||
         !((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u) || !cf_bt_can_run()) { cf_bt_hold = 0; return; }
     if (cu.now - cf_bt_hold < cf_bt_hold_ms()) return;
     cf_bt_hold = 0;
@@ -371,7 +371,7 @@ static void ui_knob_info(int k, cf_knob_t *o)
     case SCR_SQED: sq_knob_info(k, o); break;
     case SCR_GLO:
         switch (cu.page[SCR_GLO]) {
-        case 5: /* independent USB port role and Bluetooth link */
+        case GLO_OTG: /* independent USB port role and Bluetooth link */
             if (k == 0) {
                 kfmt(o->name, 12, "OTG");
                 kfmt(o->val, 14, cf_usb_host_wanted() ? "On" : "Off");
@@ -391,7 +391,7 @@ static void ui_knob_info(int k, cf_knob_t *o)
                 o->dis = (uint8_t)!cf_bt_can_run();
             }
             break;
-        case 0: /* Display */
+        case GLO_DISPLAY: /* Display */
             if (k == 0) { kfmt(o->name, 12, "COLOR"); kfmt(o->val, 14, CF_THEMES[cs.accent % CF_NTHEMES].name); }
             if (k == 1) {
                 static const char *const BD[FL_NBD] = {"Scene", "Ripples", "None"};
@@ -400,7 +400,7 @@ static void ui_knob_info(int k, cf_knob_t *o)
             }
             if (k == 2) { kfmt(o->name, 12, "BOOT SND"); kfmt(o->val, 14, cs.boot_sound ? "On" : "Off"); }
             break;
-        case 1: /* MIDI: out on or off, the clock in (the channels: the next page, four of them since the sequencer's
+        case GLO_MIDI: /* MIDI: out on or off, the clock in (the channels: their own page, four of them since the sequencer's
                  * LAYER and DRUMS) */
             if (k == 0) { kfmt(o->name, 12, "MIDI OUT"); kfmt(o->val, 14, cs.midi_out ? "On" : "Off"); }
             if (k == 1) {                        /* MIDI clock: In (its tempo, its start / stop) or Out (the unit's) */
@@ -413,7 +413,7 @@ static void ui_knob_info(int k, cf_knob_t *o)
                 kfmt(o->val, 14, NI[cs.notes_in % CF_NI_N]);
             }
             if (k == 3) {                        /* the channel FM-1 keys and Roots listen to (0.5.1; Direct: CHORD and
-                                                  * BASS CH, the next page) */
+                                                  * BASS CH, on Channels) */
                 kfmt(o->name, 12, "IN CH");
                 if (cs.in_ch > CF_INCH_ALL)
                     kint(o->val, cs.in_ch - CF_INCH_ALL, 0);
@@ -422,13 +422,13 @@ static void ui_knob_info(int k, cf_knob_t *o)
                 o->dis = (uint8_t)(cs.notes_in == CF_NI_DIRECT);
             }
             break;
-        case 2: /* Channels */
+        case GLO_CHANNELS: /* Channels */
             if (k == 0) { kfmt(o->name, 12, "CHORD CH"); kint(o->val, cs.ch_chord + 1, 0); }
             if (k == 1) { kfmt(o->name, 12, "BASS CH"); kint(o->val, cs.ch_bass + 1, 0); }
             if (k == 2) { kfmt(o->name, 12, "LAYER CH"); kint(o->val, cs.ch_layer + 1, 0); }
             if (k == 3) { kfmt(o->name, 12, "DRUMS CH"); kint(o->val, cs.ch_drums + 1, 0); }
             break;
-        case 4: /* Reset: K4 the first step */
+        case GLO_RESET: /* Reset: K4 the first step */
             if (k == 3) {
                 kfmt(o->name, 12, "ACTION");
                 kfmt(o->val, 14, cfr.arm ? "Reset" : "Keep");
@@ -618,7 +618,7 @@ static void ui_knob_turn(int k, int d)
     case SCR_SQED: sq_knob_turn(k, d); break;
     case SCR_GLO:
         switch (cu.page[SCR_GLO]) {
-        case 5:
+        case GLO_OTG:
             cf_bt_hold = 0;                      /* a new choice cancels an in-flight confirmation */
             if (k == 0) cf_usb_host_set((uint32_t)(d > 0));
             else if (k == 1) {
@@ -631,7 +631,7 @@ static void ui_knob_turn(int k, int d)
                 while (!cf_bt_allowed(cf_bt_action));
             }
             break;
-        case 0:
+        case GLO_DISPLAY:
             if (k == 0)
                 cs.accent = (uint8_t)wrapi(cs.accent + d, CF_NTHEMES);
             if (k == 1)
@@ -643,7 +643,7 @@ static void ui_knob_turn(int k, int d)
             }
             cf_palette_build();
             break;
-        case 1:
+        case GLO_MIDI:
             if (k == 0)
                 cs.midi_out = (uint8_t)(d > 0);
             if (k == 1)                          /* Off, In, Out */
@@ -656,7 +656,7 @@ static void ui_knob_turn(int k, int d)
                 cs.in_ch = (uint8_t)clampi(cs.in_ch + d, CF_INCH_ALL, CF_INCH_ALL + 16);
             cf_send_config();
             break;
-        case 2:
+        case GLO_CHANNELS:
             if (k == 0)
                 cs.ch_chord = (uint8_t)clampi(cs.ch_chord + d, 0, 15);
             if (k == 1)
@@ -667,7 +667,7 @@ static void ui_knob_turn(int k, int d)
                 cs.ch_drums = (uint8_t)clampi(cs.ch_drums + d, 0, 15);
             cf_send_config();
             break;
-        case 4:                                  /* Reset: K4 arms it (the steps after: SAVE) */
+        case GLO_RESET:                                  /* Reset: K4 arms it (the steps after: SAVE) */
             if (k == 3 && !cfr.go) {
                 cfr.arm = (uint8_t)(d > 0);
                 cfr.fin = 0;
@@ -725,7 +725,7 @@ static void ui_say(const char *a, const char *b)
 static uint32_t screen_pages(uint32_t scr)
 {
     if (scr == SCR_GLO)
-        return 6u;                               /* Display, MIDI, Channels, Play, Reset, OTG & BLE */
+        return GLO_NPAGE;                        /* Display, MIDI, OTG & BLE, Channels, Play, Reset (cf_state.h) */
     if (scr == SCR_ENV)
         return 3u;                               /* chord + bass, chord, bass */
     if (scr == SCR_ARP)
@@ -915,7 +915,7 @@ static void ui_open(uint32_t scr)
 /* GLOBAL > Reset: everything the user made goes (cf_backup.c cf_factory_erase), after three steps, each its own
  * gesture (the owner, 2026-10-19: "полный резет, с подтверждениями несколькими"): K4 to Reset; SAVE held 3 s; SAVE
  * once more within 6 s. Leaving the page, letting SAVE go early or the 6 s passing undoes them */
-static int cf_reset_page(void) { return cu.scr == SCR_GLO && cu.page[SCR_GLO] == 4u; }
+static int cf_reset_page(void) { return cu.scr == SCR_GLO && cu.page[SCR_GLO] == GLO_RESET; }
 static void cf_reset_poll(void)                  /* every frame */
 {
     uint32_t now = cu.now;
@@ -976,7 +976,7 @@ static void ui_button(uint32_t b)
     CFU_BUTTON(b);
     if (cfr.go)                                  /* (erasing: no button any more) */
         return;
-    if (cu.scr == SCR_GLO && cu.page[SCR_GLO] == 5u && b == B_SAVE) {
+    if (cu.scr == SCR_GLO && cu.page[SCR_GLO] == GLO_OTG && b == B_SAVE) {
         if (cf_bt_can_run()) cf_bt_hold = cu.now ? cu.now : 1u;
         else cf_message(cf_bt_action == CFBT_KEEP ? "Turn ACTION to choose" : "Follow the step on screen");
         return;

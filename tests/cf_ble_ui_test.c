@@ -6,7 +6,7 @@ static void hold_save(uint32_t ms) { web_buttons(1u << EMU_B_SAVE); web_step(ms)
 int main(int argc, char **argv)
 {
     web_boot(); web_step(1600); bt_model.running = 1; bt_model.count = 2;
-    button(EMU_B_GLO); turn(EMU_E_SELECT, 5); turn(EMU_E_K2, 2); turn(EMU_E_K2, 1);
+    button(EMU_B_GLO); turn(EMU_E_SELECT, GLO_OTG); turn(EMU_E_K2, 2); turn(EMU_E_K2, 1);
     assert(cf_ble_mode() == CF_BLE_KEYBOARD && cf_bt_action == CFBT_CONNECT);
     cf_knob_t k; ui_knob_info(1, &k); assert(!strcmp(k.name, "BLE"));
     ui_knob_info(3, &k); assert(!strcmp(k.name, "ACTION") && !strcmp(k.val, "Connect"));

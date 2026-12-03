@@ -54,8 +54,8 @@ int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
     assert(!cf_usb_host_wanted());
     if (!strcmp(argv[1], "ui")) {
         cf_set_t before = cs;
-        button(EMU_B_GLO); turn(EMU_E_SELECT, 5);
-        assert(cu.scr == SCR_GLO && cu.page[SCR_GLO] == 5);
+        button(EMU_B_GLO); turn(EMU_E_SELECT, GLO_OTG);
+        assert(cu.scr == SCR_GLO && cu.page[SCR_GLO] == GLO_OTG);
         turn(EMU_E_K1, 1);
         assert(cf_usb_host_wanted() && !memcmp(&before, &cs, sizeof cs));
         cf_knob_t info; ui_knob_info(0, &info);
@@ -72,7 +72,7 @@ int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
         }
         turn(EMU_E_K1, -1);
         assert(!cf_usb_host_wanted() && !memcmp(&before, &cs, sizeof cs));
-        turn(EMU_E_SELECT, -1);
+        turn(EMU_E_SELECT, GLO_RESET - GLO_OTG);
         assert(cf_reset_page());
         puts("PASS USB UI: panel navigation, on/off, settings and Reset preserved");
     } else if (!strcmp(argv[1], "direct")) {

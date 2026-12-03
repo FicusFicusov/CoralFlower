@@ -381,7 +381,7 @@ static void view_midi(int x0)
 {
     static const char *const NM[4] = {"CHORD", "BASS", "LAYER", "DRUMS"};
     int ym = VIEW_Y + 32, xa = x0 + 54, xb = x0 + 160, p, i;
-    int on = cs.midi_out, chs = cu.page[SCR_GLO] == 2u;
+    int on = cs.midi_out, chs = cu.page[SCR_GLO] == GLO_CHANNELS;
     uint8_t ch[4];
     ch[0] = cs.ch_chord;
     ch[1] = cs.ch_bass;

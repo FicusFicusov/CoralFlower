@@ -59,7 +59,7 @@ int main(int argc, char **argv)
         puts("PASS BLE Roots/Keys: independent disconnect boundaries and surviving TRS/USB/physical ownership");
     } else if (!strcmp(argv[1], "ui")) {
         cf_set_t before = cs;
-        button(EMU_B_GLO); turn(EMU_E_SELECT, 5);
+        button(EMU_B_GLO); turn(EMU_E_SELECT, GLO_OTG);
         assert(fb_text_w(&CF_FONT_UI, "OTG & BLE", 2) <= 210);
         turn(EMU_E_K1, 1); turn(EMU_E_K2, 1);
         assert(cf_usb_host_wanted() && cf_ble_mode() == CF_BLE_VISIBLE && !cf_ble_ready());
@@ -74,7 +74,7 @@ int main(int argc, char **argv)
         }
         turn(EMU_E_K2, -1); turn(EMU_E_K2, -1);
         assert(cf_ble_mode() == CF_BLE_OFF && cf_usb_host_wanted());
-        turn(EMU_E_SELECT, -1); assert(cf_reset_page());
+        turn(EMU_E_SELECT, GLO_RESET - GLO_OTG); assert(cf_reset_page());
         puts("PASS OTG/Bluetooth UI: independent modes, disabled fake radio, title fit, settings and Reset preserved");
     } else if (!strcmp(argv[1], "storage")) {
         assert(OBJ_CFBLE == OBJ_CFTWK7 + 1);
