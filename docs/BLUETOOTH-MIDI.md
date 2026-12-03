@@ -12,6 +12,7 @@ Open **GLO**, turn **SELECT** to **OTG & BLE**.
 - In Keyboard mode, turn **K3 DEVICE** to select the name shown in the illustration. **K4 ACTION** selects Connect, Scan, Unlink or Forget; turning it does not execute anything. Hold **SAVE** for one second to perform Connect, Scan or Unlink. Releasing early, changing the choice or leaving the page cancels the hold. Only BLE-MIDI advertisers are listed. A displayed pairing code is entered on the peer when it requests one.
 - Select **ACTION → Forget**, then hold **SAVE** for two seconds to forget Bluetooth pairing; musical data is untouched. If needed, also forget the FM-1 on the computer/phone.
 - Output follows existing **GLO → MIDI → MIDI OUT**, clock and channel settings. Input follows **NOTES IN** and **IN CH**; these are shared with USB/TRS. One Bluetooth peer at a time, with simultaneous MIDI input/output; OTG can coexist.
+- Clock in over Bluetooth: Clock, Start, Stop, Continue and Song Position wait until their sender's timestamp plus 20 ms (`firmware/src/cf_out.c` `cf_bcq`), so the steps they drive stay evenly spaced instead of following the 7.5–15 ms connection-event bursts; notes are not delayed. `tests/cf_clock_test.c ble BPM` checks it.
 
 The illustration shows USB and Bluetooth independently; moving note packets follow real transport counters. The emulator only previews the controls and discovery animation, never a real connection.
 

@@ -609,6 +609,26 @@ static void cf_midi_source(uint32_t p, uint32_t status, uint32_t d1, uint32_t so
     cr_mble_ctl[p] = (uint8_t)((cr_mble_ctl[p] & ~bit) | (source == 3u ? bit : 0u));
 }
 
+/* Bluetooth's clock (0.8). BLE hands its messages over in bunches, one per connection event (7.5 to 15 ms apart), each
+ * with its sender's time (cf_ble.c rx_ms: the packet's timestamps). Clock, Start, Stop, Continue and song position
+ * from Bluetooth wait here until that time plus CF_BLE_CLOCK_MS: the steps they drive then come as evenly as they were
+ * sent, a constant 20 ms behind (a DAW offsets that), instead of 0..15 ms apart. The tempo still reads the timestamps
+ * (cf_clock_event). Notes from Bluetooth go at once. A late one goes at once; a full hold lets all go, in order */
+#define CF_BLE_CLOCK_MS 20u
+#define CF_BCQ 32u
+static uint32_t cf_bcq_ev[CF_BCQ];                       /* status | value << 8 */
+static uint32_t cf_bcq_ms[CF_BCQ];
+static uint32_t cf_bcq_w, cf_bcq_r;
+static void cf_bcq_release(int all)
+{
+    while (cf_bcq_r != cf_bcq_w) {
+        uint32_t k = cf_bcq_r % CF_BCQ, ms = cf_bcq_ms[k];
+        if (!all && (int32_t)(fm1_ms - (ms + CF_BLE_CLOCK_MS)) < 0)
+            break;
+        cf_bcq_r++;
+        cf_clock_event(cf_bcq_ev[k] & 0xFFu, cf_bcq_ev[k] >> 8, ms, 3u);
+    }
+}
 static void cf_midi_in(void)
 {
     uint32_t w = mi_w;
@@ -620,8 +640,10 @@ static void cf_midi_in(void)
     }
     if (lost & 4u) {
         ble_midi_lost = 0;
+        cf_bcq_r = cf_bcq_w;                     /* (the link is gone: its held clock with it) */
         cf_midi_source_release(3u);
     }
+    cf_bcq_release(0);
     ch[0] = cfp_cfg.ch_chord;
     ch[1] = cfp_cfg.ch_bass;
     if (cfx_direct && cfp_cfg.notes_in != CF_NI_DIRECT) {   /* Direct left: the notes it holds go up, as the FM-1
@@ -644,6 +666,15 @@ static void cf_midi_in(void)
         if (lost & cf_midi_source_bit(midi_in_source[at]))
             continue;                          /* stale events of the lost source only */
         if (status >= 0xF8u || status == 0xF2u) {
+            if (midi_in_source[at] == 3u) {      /* (Bluetooth: held to its time, cf_bcq_release) */
+                if (cf_bcq_w - cf_bcq_r >= CF_BCQ)
+                    cf_bcq_release(1);
+                cf_bcq_ev[cf_bcq_w % CF_BCQ] = status | (d1 | d2 << 7) << 8;
+                cf_bcq_ms[cf_bcq_w % CF_BCQ] = midi_in_ms[at];
+                cf_bcq_w++;
+                cf_bcq_release(0);
+                continue;
+            }
             cf_clock_event(status, d1 | d2 << 7, midi_in_ms[at], midi_in_source[at]);
             continue;
         }

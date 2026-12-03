@@ -100,6 +100,42 @@ static void timing(unsigned bpm, int jitter) {
     CHECK(max_error <= (jitter ? 6u : 3u), "phase error stays within input jitter plus one audio block");
     CHECK(abs((int)cfx_in.bpm-(int)bpm)<=1, "measured tempo follows source");
 }
+/* Bluetooth's clock (0.8, cf_out.c cf_bcq): the pulses come in bunches, one per 15 ms connection event, each with its
+ * sender's time. The beats must land evenly, a constant CF_BLE_CLOCK_MS behind, not as the bunches arrive */
+static void ble_bunches(unsigned bpm) {
+    setup();
+    sq_st.pat[0].bars=1;
+    for(unsigned k=0;k<SQ_NTRK;k++) sq_st.pat[0].tb[k]=1;
+    unsigned start=web_ms()+10, p=0, beats=0, first=0, lo=~0u, hi=0;
+    unsigned last=24*60;                         /* a minute of beats at 60 BPM: 60, at 120: 120 */
+#define ideal_at(k) (start+((k)*60000u+bpm*12u)/(bpm*24u))
+    CHECK(midi_enqueue_at(15u | 0xfau << 8, 3u, start), "Bluetooth Start enters the queue");
+    for (unsigned t=start; p<=last; t+=15u) {   /* each connection event: every pulse sent since the last one */
+        if (web_ms() < t) web_step(t - web_ms());
+        while (p<=last && ideal_at(p) <= t) {
+            CHECK(midi_enqueue_at(15u | 0xf8u << 8, 3u, ideal_at(p)), "Bluetooth clock enters the queue");
+            p++;
+        }
+        for (unsigned ms=0; ms<15u; ms++) {      /* the beats as they come, each one's offset from its pulse */
+            unsigned done=cfm.beats_done;
+            web_step(1);
+            if (cfm.beats_done!=done && beats<cfm.beats_done) {
+                unsigned k=(cfm.beats_done-1u)*24u, off=cfm.beat_ms-ideal_at(k);
+                if (!beats) first=off;
+                if (off<lo) lo=off;
+                if (off>hi) hi=off;
+                beats=cfm.beats_done;
+            }
+        }
+    }
+    printf("BLE CLOCK bpm=%u beats=%u offset_ms=%u..%u (constant hold %u)\n", bpm, beats, lo, hi, CF_BLE_CLOCK_MS);
+    CHECK(beats>=50, "Bluetooth clock drove the beats");
+    CHECK(hi-lo<=2u, "beats land evenly: their offset from the sent time varies by at most 2 ms");
+    /* (the offset's own value is not checked: cfm.beat_ms counts the audio's ms, the timestamps the system's) */
+    CHECK(abs((int)cfx_in.bpm-(int)bpm)<=1, "measured tempo follows the Bluetooth source");
+    (void)first;
+#undef ideal_at
+}
 static void locate(void) {
     setup();
     /* A two-slot stored song, with a silent unused slot between A and B. */
@@ -288,6 +324,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1],"acquisition")) acquisition();
     else if (!strcmp(argv[1],"timing") && argc==4) timing((unsigned)atoi(argv[2]),atoi(argv[3]));
     else if (!strcmp(argv[1],"locate")) locate();
+    else if (!strcmp(argv[1],"ble") && argc==3) ble_bunches((unsigned)atoi(argv[2]));
     else if (!strcmp(argv[1],"rhythm")) rhythm();
     else if (!strcmp(argv[1],"recovery")) recovery();
     else if (!strcmp(argv[1],"arp")) arpeggio();

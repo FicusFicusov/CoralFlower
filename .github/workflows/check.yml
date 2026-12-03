@@ -203,6 +203,9 @@ jobs:
             build/host/cf_clock_test timing "$bpm" 0
           done
           build/host/cf_clock_test timing 120 1
+          for bpm in 60 120 180; do
+            build/host/cf_clock_test ble "$bpm"
+          done
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
              tests/cf_clock_local_test.c -o build/host/cf_clock_local_test -lm
