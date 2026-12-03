@@ -92,26 +92,31 @@ static void boot_mode(unsigned mode)
 static int t_boot(void)
 {
     char s[80];
-    fresh(); cf_ble_boot();
-    CHECK(cfbl.booted && !cf_ble_mode() && !cf_ble_will_start() && !cf_ble_running());
-    CHECK(cf_ble_set(CF_BLE_VISIBLE) && !cf_ble_running() && cfbl.pending);
-    quiet=0; cf_ble_poll(); CHECK(st_saves==0);
-    cf_ble_status(s,sizeof s); CHECK(strstr(s,"Waiting to save"));
-    quiet=1; st_fail=1; REST(); cf_ble_poll(); CHECK(cfbl.generation!=cfbl.saved_generation);
-    st_fail=0; cf_ble_poll(); CHECK(st_saves==1 && cfbl.generation==cfbl.saved_generation);
-    cf_ble_status(s,sizeof s); CHECK(strstr(s,"Restart"));
-    memset(&cfbl,0,sizeof cfbl); cf_ble_boot(); CHECK(cf_ble_will_start());
+    fresh(); cf_ble_boot();                     /* 0.8: Off too, the radio starts at every power-on */
+    CHECK(cfbl.booted && !cf_ble_mode() && cf_ble_will_start() && !cf_ble_running());
     cf_ble_start_boot(); CHECK(!cf_ble_running()); /* supply acknowledgement mandatory */
-    cf_ble_supplies(1); cf_ble_start_boot(); CHECK(cf_ble_running() && bll.state==LL_ADV);
+    cf_ble_supplies(1); cf_ble_start_boot();
+    CHECK(cf_ble_running() && bll.state==LL_OFF && !cfbl.drain_work);   /* Off: silent, TIMER5 asleep */
     CHECK((cfbl_rec.addr[5]&0xC0u)==0xC0u);
     uint32_t started=cfbl.start_us;
+    CHECK(cf_ble_set(CF_BLE_VISIBLE) && cf_ble_running() && !cfbl.pending && bll.state==LL_ADV);   /* K2: at once */
+    cf_ble_status(s,sizeof s); CHECK(!strstr(s,"Restart") && !strstr(s,"Waiting"));
+    quiet=0; cf_ble_poll(); CHECK(st_saves==0);
+    quiet=1; st_fail=1; REST(); cf_ble_poll(); CHECK(cfbl.generation!=cfbl.saved_generation);
+    st_fail=0; cf_ble_poll(); CHECK(st_saves==1 && cfbl.generation==cfbl.saved_generation);
+    CHECK(((const cfbl_rec_t *)st_obj)->mode==CF_BLE_VISIBLE);
     CHECK(cf_ble_set(0) && bll.state==LL_OFF);
     CHECK(cf_ble_set(2) && bll.state==LL_SCAN && cfbl.start_us==started);
     CHECK(!cf_ble_set(3));
-    fresh(); cr_safe=1; cf_ble_boot(); CHECK(!cfbl.booted && !cf_ble_set(1));
-    fresh(); flash_ok=0; cf_ble_boot(); CHECK(!cfbl.booted);
+    fresh(); cr_safe=1; cf_ble_boot(); CHECK(!cfbl.booted && !cf_ble_will_start() && !cf_ble_set(1));
+    fresh(); flash_ok=0; cf_ble_boot(); CHECK(!cfbl.booted && !cf_ble_will_start());
+    /* a failed boot never starts the radio: K2 saves the mode, the screen asks for a power cycle */
+    fresh(); bootguard.failed=1; boot_mode(0); CHECK(!cf_ble_running() && !cfbl.pending);
+    CHECK(cf_ble_set(CF_BLE_VISIBLE) && !cf_ble_running() && cfbl.pending);
+    quiet=0; cf_ble_poll(); cf_ble_status(s,sizeof s); CHECK(strstr(s,"Waiting to save"));
+    quiet=1; REST(); cf_ble_poll(); cf_ble_status(s,sizeof s); CHECK(strstr(s,"Restart"));
     fresh(); bootguard.failed=1; boot_mode(1); CHECK(!cf_ble_running() && cfbl.pending);
-    fresh(); boot_mode(0); CHECK(!cf_ble_running());
+    fresh(); boot_mode(0); CHECK(cf_ble_running() && bll.state==LL_OFF && !cfbl.drain_work);
     fresh(); cfbl_rec.magic=CFBL_MAGIC; cfbl_rec.ver=1; cfbl_rec.mode=1;
     memcpy(st_obj,&cfbl_rec,sizeof cfbl_rec); st_len=sizeof cfbl_rec;
     cf_ble_boot(); cf_ble_supplies(0); cf_ble_start_boot(); CHECK(!cf_ble_running() && cfbl.pending);
@@ -202,8 +207,8 @@ static int t_close_and_save(void)
     cf_ble_forget(); CHECK(cfbl_rec.bond[0]==0 && !bhs_key.valid);
     return 0;
 }
-/* The main/TIMER5 gates must sleep after default Off, a completed turn-off,
- * or Forget on an Off boot. A dirty record must keep the save path awake. */
+/* The main/TIMER5 gates must sleep with Off (the radio started but silent), after a completed turn-off
+ * or Forget. A dirty record must keep the save path awake. */
 static int t_knob_rest(void)                       /* K2 turned step by step: one save, once the knob rests */
 {
     fresh(); cf_ble_boot();
@@ -217,20 +222,18 @@ static int t_knob_rest(void)                       /* K2 turned step by step: on
 }
 static int t_off_idle(void)
 {
-    fresh(); cf_ble_boot(); cf_ble_start_boot();
-    CHECK(!cfbl.poll_work && !cfbl.drain_work);
-    CHECK(!fk.attaches && !fk.holds && !fk.rf_starts && !fk.bb_starts && !fk.log_n && !fk.ticks);
+    fresh(); cf_ble_boot(); cf_ble_supplies(1); cf_ble_start_boot();   /* Off at power-on: started, silent */
+    CHECK(cf_ble_running() && bll.state==LL_OFF && !cfbl.drain_work && fk.rf_starts==1 && fk.bb_starts==1);
+    CHECK(cfbl.poll_work);                       /* (the new address is still to be saved) */
+    REST(); cf_ble_poll(); CHECK(!cfbl.poll_work && !cfbl.drain_work && st_saves==1);
     cf_ble_forget();
-    CHECK(cfbl.poll_work && !cfbl.drain_work && !cfbl.closing);
-    quiet=0; cf_ble_poll(); CHECK(cfbl.poll_work && !st_saves);
+    CHECK(cfbl.poll_work && !cfbl.closing && bll.state==LL_OFF);
+    cf_ble_drain(); CHECK(ble_midi_lost && !cfbl.drain_work);
+    quiet=0; cf_ble_poll(); CHECK(cfbl.poll_work && st_saves==1);
     quiet=1; mutate_save=1; REST(); cf_ble_poll(); CHECK(cfbl.poll_work);
-    REST(); cf_ble_poll(); CHECK(!cfbl.poll_work && st_saves==2);
-    CHECK(!fk.attaches && !fk.holds && !fk.rf_starts && !fk.bb_starts && !fk.log_n && !fk.ticks);
-    CHECK(cf_ble_set(1) && cfbl.poll_work && !cfbl.drain_work);
-    REST(); cf_ble_poll(); CHECK(cfbl_rec.mode==1 && !cf_ble_running());
-    CHECK(!fk.attaches && !fk.rf_starts && !fk.bb_starts);
-    memset(&cfbl,0,sizeof cfbl); cf_ble_boot(); cf_ble_supplies(1); cf_ble_start_boot();
-    CHECK(cfbl.poll_work && cfbl.drain_work && fk.attaches==1 && fk.rf_starts==1 && fk.bb_starts==1);
+    REST(); cf_ble_poll(); CHECK(!cfbl.poll_work && st_saves==3 && bll.state==LL_OFF);
+    CHECK(cf_ble_set(1) && cfbl.poll_work && cfbl.drain_work && bll.state==LL_ADV);   /* K2 on an Off power-on: at once */
+    REST(); cf_ble_poll(); CHECK(cfbl_rec.mode==1 && cf_ble_running());
     bll.state=LL_CONN; bll.enabled=1; cfbl.connected=cfbl.ready=1;
     CHECK(cf_ble_set(0) && cfbl.closing && cfbl.poll_work && cfbl.drain_work);
     cf_ble_drain(); CHECK(ble_midi_lost && !cfbl.drain_work);

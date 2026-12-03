@@ -238,12 +238,11 @@ static void cf_ble_boot(void)
         ble_store_load(&cfbl_rec.device, (const uint8_t *)&cfbl_rec.device);
         if (cfbl_rec.valid != 1u || (cfbl_rec.addr[5] & 0xC0u) != 0xC0u) cfbl_rec.valid = 0;
     }
-    if (cfbl_rec.mode == CF_BLE_OFF) {
-        /* Enabling from this boot only saves the mode. Calibration and IRQ
-         * attachment wait for the next enabled boot, as does the supply setup. */
-        cfbl.booted = cfbl.cal = 1;
-        return;
-    }
+    /* 0.8: the radio starts at every power-on, Off too (the owner: "мне именно хочется чтобы у пользователей без
+     * перезагрузки работало"). Its supplies, crystal ramp and calibration need the boot's quiet (interrupts off, core 1
+     * idle in RAM), so with Off at power-on K2 could only save the mode and ask for a restart. Off now keeps the started
+     * radio silent (cfbl_idle: no advertising, no scanning, no main-loop or TIMER5 work); K2 turns it on at once.
+     * SAFE MODE, a flash error or a failed boot still never start it. */
     memset(&info, 0, sizeof info);
     memset(&vm, 0, sizeof vm);
     complete = ble_vm_scan(cfbl_flash_read, 0, &info, &vm, 0, 0);
@@ -259,7 +258,7 @@ static void cf_ble_boot(void)
     fm1_ble_crumb_boot();
     cfbl.booted = 1;
     cfbl.mode = cfbl_rec.mode;
-    cfbl.boot_go = (uint8_t)ble_boot_radio(cfbl.mode != CF_BLE_OFF, bootguard.failed, cfbl.cal);
+    cfbl.boot_go = (uint8_t)ble_boot_radio(1, bootguard.failed, cfbl.cal);
     cfbl.pending = (uint8_t)(cfbl.mode && !cfbl.boot_go);
     ble_scan_clear(&cfbl.scan);
 }
@@ -292,7 +291,8 @@ static void cf_ble_start_boot(void)
     if (cfbl_rec.bond[0] == 0xB5u && cfbl_rec.bond[1] == 1u)
         ble_host_set_key(cfbl_rec.bond + 2, ble_rd16(cfbl_rec.bond + 10), cfbl_rec.bond + 12);
     cfbl.started = 1;
-    cfbl.poll_work = cfbl.drain_work = 1;
+    cfbl.poll_work = 1;
+    cfbl.drain_work = (uint8_t)(cfbl.mode != CF_BLE_OFF);   /* (Off: TIMER5 sleeps until K2; cfbl_loss wakes it) */
     cfbl.pending = 0;
     cfbl_lock();
     cfbl_role();
