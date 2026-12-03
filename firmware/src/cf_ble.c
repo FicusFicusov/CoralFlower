@@ -29,7 +29,7 @@ typedef struct {
     uint8_t rf[BLE_RF_COPY_SIZE];
     struct ble_dev_store device; /* separate central bond, never in a music backup */
 } cfbl_rec_t;
-_Static_assert(sizeof(cfbl_rec_t) <= ST_PAYLOAD_MAX, "BLE record fits storage object");
+_Static_assert(sizeof(cfbl_rec_t) <= ST_PAYLOAD_MAX && sizeof(cfbl_rec_t) <= ST_ASYNC_MAX, "BLE record fits a storage object and a background save");
 static cfbl_rec_t cfbl_rec BLE_STATE_MEMORY;
 static struct {
     uint32_t rx[CFBL_Q], rx_ms[CFBL_Q], tx[CFBL_Q], tx_ms[CFBL_Q];
@@ -41,6 +41,8 @@ static struct {
     uint8_t peeked_rt, cal, selected, count, indexes[BLE_SCAN_N];
     volatile uint32_t generation;
     uint32_t saved_generation, lock_depth, age_ms, attempt_ms, close_ms;
+    volatile uint32_t changed_ms;   /* the record's last change (cfbl_changed): its save waits for the knob to rest */
+    uint32_t saving_generation;     /* the generation a background save carries (cfbl_saved), 0 none */
     uint32_t rx_n, tx_n, losses, start_us;
     struct ble_rf_trims trims;
     struct ble_scan_tab scan;
@@ -62,7 +64,7 @@ static void cfbl_unlock(void)
     if (--cfbl.lock_depth == 0u && cfbl.started && !cfbl.fault) fm1_ble_irqs_hold(0);
     fm1_icfg_set(ie);
 }
-static void cfbl_changed(void) { cfbl.generation++; cfbl.poll_work = 1; }
+static void cfbl_changed(void) { cfbl.generation++; cfbl.changed_ms = fm1_ms; cfbl.poll_work = 1; }
 static int cfbl_midi(uint32_t pkt)
 {
     uint32_t status = pkt >> 8 & 255u, cin = pkt & 15u;
@@ -435,6 +437,17 @@ static void cf_ble_forget(void)
     cfbl_changed();
     cfbl_unlock();
 }
+/* the record's save (0.7.2-rc50): in the background, a slice at a time (storage_async.c, as the settings' autosave),
+ * once the record has rested CFBL_SAVE_REST_MS. Each K2 step changed it, and each change was saved at once with
+ * st_save: an erase and a program in the main loop, the screen and the keys held for each one (the owner: "когда кручу
+ * крутилку блютуса весь интерфейс начинает подвисать") */
+#define CFBL_SAVE_REST_MS 1500u
+static void cfbl_saved(int rc)
+{
+    if (rc == 0 && cfbl.saving_generation)
+        cfbl.saved_generation = cfbl.saving_generation;
+    cfbl.saving_generation = 0;
+}
 static void cf_ble_poll(void)
 {
     uint8_t pdu[39], len, old_addr[6], old_rand = 0, have_selection = 0;
@@ -481,7 +494,8 @@ static void cf_ble_poll(void)
             cfbl_changed(); cfbl_unlock();
         }
     }
-    if (cfbl.generation != cfbl.saved_generation && flash_ok && !cr_safe && cf_ble_quiet()) {
+    if (cfbl.generation != cfbl.saved_generation && !cfbl.saving_generation && flash_ok && !cr_safe &&
+        (uint32_t)(fm1_ms - cfbl.changed_ms) >= CFBL_SAVE_REST_MS && cf_ble_quiet()) {
         cfbl_rec_t snapshot;
         /* Snapshot under the short BLE hold; do not mask radio IRQs for a flash
          * erase/program. A newer IRQ bond remains dirty for the next save. */
@@ -490,10 +504,12 @@ static void cf_ble_poll(void)
         cfbl_rec.magic = CFBL_MAGIC; cfbl_rec.ver = 1;
         snapshot = cfbl_rec;
         cfbl_unlock();
-        if (st_save(OBJ_CFBLE, &snapshot, sizeof snapshot) == 0) cfbl.saved_generation = gen;
+        cfbl.saving_generation = gen ? gen : 1u;  /* (st_async_put copies the snapshot) */
+        if (st_async_put(OBJ_CFBLE, &snapshot, sizeof snapshot, 0u, cfbl_saved) != 0)
+            cfbl.saving_generation = 0;          /* (busy: the next poll tries again) */
     }
     cfbl_lock();
-    if (!cfbl.mode && !cfbl.closing && cfbl.generation == cfbl.saved_generation)
+    if (!cfbl.mode && !cfbl.closing && cfbl.generation == cfbl.saved_generation && !cfbl.saving_generation)
         cfbl.poll_work = 0;
     cfbl_unlock();
 }

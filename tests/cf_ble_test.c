@@ -50,6 +50,17 @@ static int st_save(uint32_t obj, const void *s, uint32_t n)
     if (mutate_save) { mutate_save = 0; changed_while_saving(); }
     return 0;
 }
+#define ST_ASYNC_MAX 512u
+/* the background save (storage_async.c), done at once here: its result reaches done as the real one's would */
+static int st_async_put(uint32_t obj, const void *s, uint32_t n, uint32_t how, void (*done)(int))
+{
+    int rc;
+    (void)how;
+    rc = st_save(obj, s, n);
+    if (done) done(rc);
+    return 0;
+}
+#define REST() (fm1_ms += 1500u)   /* cf_ble.c CFBL_SAVE_REST_MS: the record rests before its save */
 static int st_read(uint32_t off, void *dst, uint32_t n) { (void)off; memset(dst, 0xFF, n); return 0; }
 static int flash_ok = 1, cr_safe;
 static struct { uint32_t failed; } bootguard;
@@ -86,7 +97,7 @@ static int t_boot(void)
     CHECK(cf_ble_set(CF_BLE_VISIBLE) && !cf_ble_running() && cfbl.pending);
     quiet=0; cf_ble_poll(); CHECK(st_saves==0);
     cf_ble_status(s,sizeof s); CHECK(strstr(s,"Waiting to save"));
-    quiet=1; st_fail=1; cf_ble_poll(); CHECK(cfbl.generation!=cfbl.saved_generation);
+    quiet=1; st_fail=1; REST(); cf_ble_poll(); CHECK(cfbl.generation!=cfbl.saved_generation);
     st_fail=0; cf_ble_poll(); CHECK(st_saves==1 && cfbl.generation==cfbl.saved_generation);
     cf_ble_status(s,sizeof s); CHECK(strstr(s,"Restart"));
     memset(&cfbl,0,sizeof cfbl); cf_ble_boot(); CHECK(cf_ble_will_start());
@@ -185,14 +196,25 @@ static int t_close_and_save(void)
     old=cfbl.rw; ble_app_midi_in(pk(0x90,60,100),0,0); CHECK(cfbl.rw==old);
     fm1_ms+=1001; cf_ble_poll(); CHECK(!cfbl.closing && bll.state==LL_SCAN);
     cf_ble_set(1); ble_app_bond(r,123,k); CHECK(cfbl_rec.bond[0]==0xB5);
-    mutate_save=1; cf_ble_poll(); CHECK(cfbl.saved_generation!=cfbl.generation);
-    cf_ble_poll(); CHECK(cfbl.saved_generation==cfbl.generation);
+    mutate_save=1; REST(); cf_ble_poll(); CHECK(cfbl.saved_generation!=cfbl.generation);
+    REST(); cf_ble_poll(); CHECK(cfbl.saved_generation==cfbl.generation);
     CHECK(((cfbl_rec_t*)st_obj)->reserved==cfbl_rec.reserved);
     cf_ble_forget(); CHECK(cfbl_rec.bond[0]==0 && !bhs_key.valid);
     return 0;
 }
 /* The main/TIMER5 gates must sleep after default Off, a completed turn-off,
  * or Forget on an Off boot. A dirty record must keep the save path awake. */
+static int t_knob_rest(void)                       /* K2 turned step by step: one save, once the knob rests */
+{
+    fresh(); cf_ble_boot();
+    CHECK(cf_ble_set(CF_BLE_VISIBLE)); cf_ble_poll(); fm1_ms += 200u;
+    CHECK(cf_ble_set(CF_BLE_KEYBOARD)); cf_ble_poll(); fm1_ms += 200u;
+    CHECK(cf_ble_set(CF_BLE_VISIBLE)); cf_ble_poll(); fm1_ms += 200u;
+    cf_ble_poll(); CHECK(st_saves == 0);           /* (still turning: nothing written) */
+    REST(); cf_ble_poll(); CHECK(st_saves == 1 && cfbl.generation == cfbl.saved_generation);
+    CHECK(((const cfbl_rec_t *)st_obj)->mode == CF_BLE_VISIBLE);
+    return 0;
+}
 static int t_off_idle(void)
 {
     fresh(); cf_ble_boot(); cf_ble_start_boot();
@@ -201,25 +223,26 @@ static int t_off_idle(void)
     cf_ble_forget();
     CHECK(cfbl.poll_work && !cfbl.drain_work && !cfbl.closing);
     quiet=0; cf_ble_poll(); CHECK(cfbl.poll_work && !st_saves);
-    quiet=1; mutate_save=1; cf_ble_poll(); CHECK(cfbl.poll_work);
-    cf_ble_poll(); CHECK(!cfbl.poll_work && st_saves==2);
+    quiet=1; mutate_save=1; REST(); cf_ble_poll(); CHECK(cfbl.poll_work);
+    REST(); cf_ble_poll(); CHECK(!cfbl.poll_work && st_saves==2);
     CHECK(!fk.attaches && !fk.holds && !fk.rf_starts && !fk.bb_starts && !fk.log_n && !fk.ticks);
     CHECK(cf_ble_set(1) && cfbl.poll_work && !cfbl.drain_work);
-    cf_ble_poll(); CHECK(cfbl_rec.mode==1 && !cf_ble_running());
+    REST(); cf_ble_poll(); CHECK(cfbl_rec.mode==1 && !cf_ble_running());
     CHECK(!fk.attaches && !fk.rf_starts && !fk.bb_starts);
     memset(&cfbl,0,sizeof cfbl); cf_ble_boot(); cf_ble_supplies(1); cf_ble_start_boot();
     CHECK(cfbl.poll_work && cfbl.drain_work && fk.attaches==1 && fk.rf_starts==1 && fk.bb_starts==1);
     bll.state=LL_CONN; bll.enabled=1; cfbl.connected=cfbl.ready=1;
     CHECK(cf_ble_set(0) && cfbl.closing && cfbl.poll_work && cfbl.drain_work);
     cf_ble_drain(); CHECK(ble_midi_lost && !cfbl.drain_work);
-    fm1_ms+=1001; cf_ble_poll(); CHECK(!cfbl.closing && bll.state==LL_OFF && !cfbl.poll_work);
+    fm1_ms+=1501; cf_ble_poll(); CHECK(!cfbl.closing && bll.state==LL_OFF && !cfbl.poll_work);   /* (1 s to close; 1.5 s rest
+                                                         * before the Off is saved) */
     CHECK(cf_ble_set(2) && cfbl.poll_work && cfbl.drain_work && bll.state==LL_SCAN);
     CHECK(fk.rf_starts==1 && fk.bb_starts==1); /* live role changes never recalibrate */
     return 0;
 }
 int main(void)
 {
-    if(t_boot()||t_midi()||t_keyboard()||t_close_and_save()||t_off_idle())return 1;
+    if(t_boot()||t_midi()||t_keyboard()||t_close_and_save()||t_off_idle()||t_knob_rest())return 1;
     printf("CoralFlower BLE glue: %u checks passed; state=%zu record=%zu, stack globals=%zu bytes (host layout)\n",
            checks,sizeof cfbl,sizeof cfbl_rec,sizeof cfbl+sizeof cfbl_rec+sizeof bb+sizeof bll+sizeof bscan+
            sizeof llc+sizeof bcen+sizeof bgc+sizeof batt+sizeof bsmp+sizeof bhs+sizeof bgap+sizeof bhs_key+sizeof drv+sizeof hwd+sizeof ble_hw_stat);
