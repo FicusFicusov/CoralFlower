@@ -22,6 +22,8 @@ CASES = [
     ('ble_stack_test', ['-DBLE_LL_ENC=1', '-DBLE_SMP_LEGACY=1']),
     ('ble_driver_test', ['-Itests/ble_fake', '-DBLE_DIAG=0']),
     ('ble_driver_test', ['-Itests/ble_fake', '-DBLE_DIAG=0', '-DBLE_LL_ENC=1', '-DBLE_SMP_LEGACY=1']),
+    ('ble_driver_test', ['-Itests/ble_fake', '-DBLE_DIAG=0', '-DBLE_LL_ENC=1', '-DBLE_SMP_LEGACY=1',
+                         '-DBLE_MIDI_NEED_ENC=1']),   # CoralFlower 0.8: MIDI only after pairing (cf_ble.h)
     ('ble_central_test', []),
     ('ble_central_test', ['-DBLE_LL_MAX_OCTETS=27']),
     ('ble_central_test', ['-DBLE_MIDI_INITIAL_READ=1']),

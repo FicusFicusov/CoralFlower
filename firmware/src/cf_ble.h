@@ -41,6 +41,12 @@ static int cf_ble_quiet(void); /* parent: no sounding voices, recording/playback
 #define BLE_DEVICE_NAME "CoralFlower"
 #define BLE_CENTRAL 1
 #define FELUCCA_BLE_BOND 1
+/* 0.8: MIDI only over an encrypted link. A phone or a Mac then pairs on its first connection, keeps the FM-1 as a
+ * known device and reconnects it by itself each time it is switched on (iOS 16 / macOS 13 reconnect paired BLE-MIDI
+ * peripherals). Without it the FM-1 never paired, and the system's own Bluetooth MIDI connection (GarageBand,
+ * Audio MIDI Setup) did not take it on the owner's iPhone or on the Mac. Every peer keeps its own key, made from one
+ * secret (ble_host.c ble_host_new_key): a Mac and an iPhone both stay paired */
+#define BLE_MIDI_NEED_ENC 1
 #ifndef BLE_DIAG
 #define BLE_DIAG 0
 #endif

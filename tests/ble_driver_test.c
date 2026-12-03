@@ -788,7 +788,10 @@ static void run(int kind, int opt, uint32_t ticks0, uint32_t events, const char 
                  bond_n, (unsigned)DGV(ble_dg.enc_on_n));
         check(what, (!BLE_MIDI_NEED_ENC || cen.auth_err == 1) && cen.paired == BLE_MIDI_NEED_ENC &&
                         cen.enc_on == BLE_MIDI_NEED_ENC && cen.keys_rx == 2 * BLE_MIDI_NEED_ENC &&
-                        bond_n == BLE_MIDI_NEED_ENC && ble_ll_encrypted() == BLE_MIDI_NEED_ENC);
+                        /* (the bond: one secret, made at the first pairing of the run and kept for every
+                         * later peer, ble_host_new_key; later scenarios pair from it, nothing new to keep) */
+                        bond_n <= BLE_MIDI_NEED_ENC && bhs_key.valid == BLE_MIDI_NEED_ENC &&
+                        ble_ll_encrypted() == BLE_MIDI_NEED_ENC);
 #endif
         snprintf(what, sizeof what, "%s: a MIDI notification out (%d, event %u, asked in %u)", name, cen.notif_rx,
                  (unsigned)cen.notif_evt, MIDI_EVT);
