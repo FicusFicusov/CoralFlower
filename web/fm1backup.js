@@ -195,7 +195,9 @@ export async function restoreBackup(request, file, onProgress = () => {}, opts =
       catch (e) { if (e.rc !== 3 || i >= busyTries) throw e; if (opts.onBusy) opts.onBusy(); await bkSleep(1000); }
     }
   };
-  const put = async (args) => { const a = await ask([BACKUP_CMD.PUT, args]); bkCheck(a[2]); return a; };
+  const put = async (args, o) => { const a = await ask([BACKUP_CMD.PUT, args], o); bkCheck(a[2]); return a; };
+  // The commit writes the flash between audio halves, 32 bytes a step: a 3840-byte object takes about 10 s.
+  const COMMIT = { timeout: 30000 };
   // Restore the live music last, the settings before it. Objects commit one by one; a disconnect can leave a partial restore.
   const order = [...plan.filter((o) => o.id > 1), ...plan.filter((o) => o.id === 1), ...plan.filter((o) => o.id === 0)];
   for (const o of order) {
@@ -222,7 +224,7 @@ export async function restoreBackup(request, file, onProgress = () => {}, opts =
           await put([1, o.id, ...bkU32(off), ...bkPack(chunk)]);
           done += chunk.length; onProgress(done, total);
         }
-        await retry(() => put([2, o.id]));
+        await retry(() => put([2, o.id], COMMIT));
       } catch (e) {
         await put([3, o.id]).catch(() => {});
         // another firmware's settings: best effort; CoralFlower's 31 too: since 0.6 it holds the rhythm machine's

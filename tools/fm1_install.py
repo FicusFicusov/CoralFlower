@@ -951,6 +951,7 @@ def debug_event(ms, what):
     name = SETUP_NAMES.get((bm, req), f"req {bm:02X} {req:02X}")
     return f"{ms & 0x7FFFFFFF:9d} ms  {'STALLED ' if ms >> 31 else ''}{name} wValue {wv} wIndex {wi}"
 BK_CHUNK = 256
+BK_COMMIT_TIMEOUT = 30.0                            # seconds for a PUT commit (bk_put_object)
 FELUCCA_IDS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 32, 33, 34]
 CR_IDS = [1, 6, 7, 8, 9, 10, 11, 12, 13] + list(range(14, 22)) + [22] + list(range(40, 50))   # fm1backup.js CR_BACKUP_IDS
 # (9 the VA patches, 10 11 the FM6 patches, 12 13 the CZ-1 tones, 14..21 the CZ-1 banks, 22 the FM TONE patches, 40..49
@@ -1167,8 +1168,8 @@ def bk_retry(fn, busy=lambda: None):
 def bk_put_object(bl, i, b, chunk=lambda n: None, busy=lambda: None):
     """PUT object i whole: begin (busy retried), data, commit (busy retried); after a begin, a failure aborts the
     session. The BackupError raised carries .begun (False: the begin itself was refused)."""
-    def put(args):
-        a = bl.request(BK_PUT, args, 4.0)
+    def put(args, timeout=4.0):
+        a = bl.request(BK_PUT, args, timeout)
         bk_check(a[2])
     try:
         bk_retry(lambda: put([0, i, *bk_u32(len(b)), *bk_u32(bk_crc(b))]), busy)
@@ -1180,7 +1181,8 @@ def bk_put_object(bl, i, b, chunk=lambda n: None, busy=lambda: None):
             c = b[off:off + BK_CHUNK]
             put([1, i, *bk_u32(off), *bk_pack(c)])
             chunk(len(c))
-        bk_retry(lambda: put([2, i]), busy)
+        # (the commit writes the flash between audio halves, 32 bytes a step: a 3840-byte object takes ~10 s)
+        bk_retry(lambda: put([2, i], BK_COMMIT_TIMEOUT), busy)
     except BackupError as e:
         try:
             put([3, i])
