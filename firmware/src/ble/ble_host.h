@@ -22,6 +22,7 @@ BLE_API uint8_t ble_gap_name(const uint8_t **p);
 BLE_API void ble_att_rx(const uint8_t *p, uint16_t n);  /* an ATT PDU from the client */
 BLE_API void ble_att_reset(void);                       /* a new connection, or none */
 BLE_API void ble_att_event(void);                       /* each connection event: indications, MIDI out */
+BLE_API void ble_att_tx_prepare(void);                  /* connection RX: MIDI out only */
 
 BLE_API void ble_att_set_mtu(uint16_t client_mtu);     /* the other side's MTU (the smaller one is used) */
 BLE_API uint16_t ble_att_mtu(void);

@@ -800,6 +800,12 @@ static void ll_start_procs(uint32_t now)
     }
 }
 
+BLE_API void ble_ll_tx_prepare(void)
+{
+    if (bll.state == LL_CONN && bll.lproc != P_TERM)
+        ble_host_tx_prepare();
+}
+
 BLE_API void ble_ll_hw_event_end(uint16_t counter, uint8_t rx_ok)
 {
     uint32_t now = ble_hw_time_us();

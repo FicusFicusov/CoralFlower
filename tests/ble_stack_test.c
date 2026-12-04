@@ -12,7 +12,7 @@
  *                 START_ENC_RSP 0F 05 9F CD A7 F4 48, our data packet = the sample's)
  *   GATT          MTU 517 -> 247, discovery as CoreBluetooth runs it (primary services, characteristics,
  *                 descriptors), reads, blobs, errors, no Service Changed indication on subscription (blell10-12)
- *   MIDI          CCCD on -> L2CAP connection parameter request {6, 9, 0, 100}, rejected -> {12, 12}; the
+ *   MIDI          CCCD on -> L2CAP connection parameter request {9, 9, 0, 200}, rejected -> {12, 12, 0, 200}; the
  *                 central's connection update with an instant: the driver told, the LL moves at the instant;
  *                 notifications with real timestamps; a write in, decoded with its timestamps
  *   channel map   with an instant; an instant already passed: connection lost (0x28)
@@ -619,8 +619,9 @@ static void test_gatt(void)
     check("Read By Type 0x2A00 (name by UUID)", r && r[0] == 0x09 && r[1] == 15 && r[2] == 3 && !memcmp(r + 4, "Optimist 2211", 13));
     r = c_att((const uint8_t[]){0x08, 1, 0, 0xFF, 0xFF, 0xFB, 0x34, 0x9B, 0x5F, 0x80, 0, 0, 0x80, 0, 0x10, 0, 0, 0x04,
                               0x2A, 0, 0}, 21, &n);
-    check("Read By Type with a 128-bit base UUID (PPCP): 6, 9, 0, 100",
-          r && r[0] == 0x09 && r[1] == 10 && r[2] == 7 && r[4] == 6 && r[6] == 9 && r[10] == 100);
+    check("Read By Type with a 128-bit base UUID (PPCP): 9, 9, 0, 200",
+          r && r[0] == 0x09 && r[1] == 10 && r[2] == 7 && ble_rd16(r + 4) == 9 &&
+          ble_rd16(r + 6) == 9 && ble_rd16(r + 8) == 0 && ble_rd16(r + 10) == 200);
     {
         uint8_t fbt[23] = {0x06, 1, 0, 0xFF, 0xFF, 0x00, 0x28};
         memcpy(fbt + 7, BLE_UUID_MIDI_SVC, 16);
@@ -665,13 +666,16 @@ static void test_midi(void)
     r = c_att((const uint8_t[]){0x12, 15, 0, 1, 0}, 5, &n);
     check("MIDI CCCD on: Write Response, the firmware told, ble_midi_ready()", r && r[0] == 0x13 &&
           state_calls == st + 1 && ble_midi_ready());
-    /* the interval is 12 (15 ms): outside 6..9, so the signalling request follows */
+    /* the interval is 12 (15 ms): slower than 11.25 ms, so the signalling request follows */
     r = c_frame(5, &n);
-    check("L2CAP Connection Parameter Update Request {6, 9, 0, 100}",
-          r && r[0] == 0x12 && r[2] == 8 && r[4] == 6 && r[6] == 9 && r[8] == 0 && r[10] == 100);
+    check("L2CAP Connection Parameter Update Request {9, 9, 0, 200}",
+          r && n == 12 && r[0] == 0x12 && r[2] == 8 && ble_rd16(r + 4) == 9 &&
+          ble_rd16(r + 6) == 9 && ble_rd16(r + 8) == 0 && ble_rd16(r + 10) == 200);
     c_l2cap(5, (const uint8_t[]){0x13, r ? r[1] : 0, 2, 0, 1, 0}, 6);   /* rejected */
     r = c_frame(5, &n);
-    check("rejected: asked once more {12, 12, 0, 100}", r && r[0] == 0x12 && r[4] == 12 && r[6] == 12 && bhs.fast == 2);
+    check("rejected: asked once more {12, 12, 0, 200}", r && n == 12 && r[0] == 0x12 &&
+          ble_rd16(r + 4) == 12 && ble_rd16(r + 6) == 12 && ble_rd16(r + 8) == 0 &&
+          ble_rd16(r + 10) == 200 && bhs.fast == 2);
     c_l2cap(5, (const uint8_t[]){0x13, r ? r[1] : 0, 2, 0, 0, 0}, 6);   /* accepted */
     c_event();
     check("accepted: done", bhs.fast == 3);
@@ -723,7 +727,12 @@ static void test_midi(void)
     c_events(2);
     check("MIDI CCCD off: nothing sent, the queue drained", r && r[0] == 0x13 && !ble_midi_ready() && out_r == out_w &&
           c_frame(4, &n) == 0);
-    c_att((const uint8_t[]){0x12, 15, 0, 1, 0}, 5, &n);
+    bll.interval = 6;
+    bhs.fast = 0;                              /* no fast request yet on this link */
+    r = c_att((const uint8_t[]){0x12, 15, 0, 1, 0}, 5, &n);
+    check("MIDI CCCD on at 7.5 ms: subscribed without a parameter update",
+          r && r[0] == 0x13 && ble_midi_ready() && !c_frame(5, &n));
+    bll.interval = 12;
 }
 
 /* Bluetooth audio streaming (op_bt.c bt_poll -> ble_sig_audio): the slower interval asked for, the fast one after */
@@ -743,7 +752,13 @@ static void test_audio_interval(void)
     bll.interval = 24;                         /* (the central moved the link to 30 ms) */
     ble_sig_audio(0);
     r = c_frame(5, &n);
-    check("audio off at 24: {6, 9, 0, 100} again", r && r[0] == 0x12 && r[4] == 6 && r[6] == 9 && r[10] == 100 && !bhs.slow);
+    check("audio off at 24: {9, 9, 0, 200} again", r && r[0] == 0x12 && ble_rd16(r + 4) == 9 &&
+          ble_rd16(r + 6) == 9 && ble_rd16(r + 8) == 0 && ble_rd16(r + 10) == 200 && !bhs.slow && bhs.fast == 1);
+    c_l2cap(5, (const uint8_t[]){0x13, r ? r[1] : 0, 2, 0, 1, 0}, 6);   /* rejected again after audio */
+    r = c_frame(5, &n);
+    check("audio off, fast request rejected: {12, 12, 0, 200} fallback", r && r[0] == 0x12 &&
+          ble_rd16(r + 4) == 12 && ble_rd16(r + 6) == 12 && ble_rd16(r + 8) == 0 &&
+          ble_rd16(r + 10) == 200 && bhs.fast == 2);
     c_l2cap(5, (const uint8_t[]){0x13, r ? r[1] : 0, 2, 0, 0, 0}, 6);
     c_event();
     ble_sig_audio(0);
@@ -772,7 +787,9 @@ static void test_audio_interval(void)
         r = c_frame(5, &n);
         check("... the queue drained: asked then {24, 36, 0, 200}", r && r[0] == 0x12 && r[4] == 24 && bhs.asked);
         ble_sig_audio(0);
-        (void)c_frame(5, &n);
+        r = c_frame(5, &n);
+        c_l2cap(5, (const uint8_t[]){0x13, r ? r[1] : 0, 2, 0, 0, 0}, 6);
+        c_event();
     }
     {                                          /* a Mac: connected at 30 ms, then its own LL request for 7.5 ms */
         uint8_t d[24];
@@ -812,7 +829,7 @@ static void test_audio_interval(void)
         check("... still 7.5 ms 5 s later: asked again", r && r[0] == 0x12 && r[4] == 24);
         ble_sig_audio(0);
         r = c_frame(5, &n);
-        check("audio off at 7.5 ms: nothing to ask (the fast range already)", !r && !bhs.slow);
+        check("audio off at 7.5 ms: no parameter update, slow flag cleared", !r && !bhs.slow);
         c_ctrl(d, 24);
         c_event();
         r = c_ctrl_last(LL_CONNECTION_PARAM_RSP);

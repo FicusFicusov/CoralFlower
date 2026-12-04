@@ -673,6 +673,9 @@ static void event(uint32_t e)
     eng_save();
     ble_wl82_rx_irq();
     eng_watch(0);
+    if (cen.kind == C_MAC && e == MIDI_EVT && !(cen.opt & (O_OLDPOL | O_DEAF)))
+        check("MIDI queued before RX: consumed in that RX interrupt, before the event interrupt",
+              !app.on && app.popped == 1u);
     if (cen.opt & O_OLDPOL)
         old_polarity();
     fk.slots += 2u * IV;
@@ -795,7 +798,8 @@ static void run(int kind, int opt, uint32_t ticks0, uint32_t events, const char 
 #endif
         snprintf(what, sizeof what, "%s: a MIDI notification out (%d, event %u, asked in %u)", name, cen.notif_rx,
                  (unsigned)cen.notif_evt, MIDI_EVT);
-        check(what, cen.notif_rx == 1 && cen.notif_evt >= MIDI_EVT && cen.notif_evt <= MIDI_EVT + (loss ? 8u : 4u));
+        check(what, cen.notif_rx == 1 && (loss ? cen.notif_evt >= MIDI_EVT && cen.notif_evt <= MIDI_EVT + 8u :
+                                              cen.notif_evt == MIDI_EVT + 1u));
         snprintf(what, sizeof what, "%s: the LENGTH_RSP within %u events of the LENGTH_REQ", name,
                  (unsigned)(cen.mtu_req_evt - cen.len_req_evt));
         check(what, cen.mtu_req_evt >= cen.len_req_evt && cen.mtu_req_evt - cen.len_req_evt <= (loss ? 8u : 4u));
@@ -824,7 +828,20 @@ static void run(int kind, int opt, uint32_t ticks0, uint32_t events, const char 
                         ble_dg.close_since_start_us >= 40000000u && ble_dg.close_since_start_us <= 40400000u) &&
                         s >= 40000u && s <= 40400u);
     }
+    if (ble_ll_connected()) {
+        uint32_t popped = app.popped, wr = bll.wr;
+        app.on = 1;
+        ble_ll_disconnect(BLE_ERR_LOCAL_HOST);
+        eng_save();
+        ble_wl82_rx_irq();
+        eng_watch(0);
+        check("RX preparation while our terminate is pending: MIDI remains queued, LL data ring unchanged",
+              app.on && app.popped == popped && bll.wr == wr);
+    }
     ble_enable(0);
+    app.on = 1;
+    ble_ll_tx_prepare();
+    check("TX preparation outside a connection: MIDI remains queued", app.on);
 }
 
 int main(void)

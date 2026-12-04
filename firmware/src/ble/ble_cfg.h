@@ -36,11 +36,12 @@
 #define BLE_ADV_CHANNELS 7u              /* bit 0: channel 37, bit 1: 38, bit 2: 39 */
 #endif
 
-/* ---- connection parameters the peripheral asks for once the MIDI notifications are on (stock: {6, 9, 0, 100},
- * then {12, 12, 0, 100} once). Interval x 1.25 ms, timeout x 10 ms. Also the GAP Peripheral Preferred
+/* ---- connection parameters the peripheral asks for once the MIDI notifications are on: {9, 9, 0, 200},
+ * then {12, 12, 0, 200} once after rejection (11.25 ms, then 15 ms; 2 s supervision for Apple).
+ * Interval x 1.25 ms, timeout x 10 ms. Also the GAP Peripheral Preferred
  * Connection Parameters characteristic. */
 #ifndef BLE_CONN_MIN
-#define BLE_CONN_MIN 6u
+#define BLE_CONN_MIN 9u
 #endif
 #ifndef BLE_CONN_MAX
 #define BLE_CONN_MAX 9u
@@ -49,7 +50,7 @@
 #define BLE_CONN_LATENCY 0u
 #endif
 #ifndef BLE_CONN_TIMEOUT
-#define BLE_CONN_TIMEOUT 100u
+#define BLE_CONN_TIMEOUT 200u
 #endif
 #ifndef BLE_CONN_RETRY_MIN
 #define BLE_CONN_RETRY_MIN 12u           /* the second request after a reject (0 = no second request) */
@@ -227,7 +228,7 @@
 #define BLE_MIDI_RUNNING_STATUS 1        /* the encoder drops a repeated status byte inside a packet */
 #endif
 #ifndef BLE_MIDI_PER_EVENT
-#define BLE_MIDI_PER_EVENT 2u            /* notifications queued per connection event at most */
+#define BLE_MIDI_PER_EVENT 2u            /* packets per call (connection RX preparation and end of event) */
 #endif
 
 #if BLE_LL_MAX_OCTETS < 27u || BLE_LL_MAX_OCTETS > 251u

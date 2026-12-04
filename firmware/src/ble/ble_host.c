@@ -147,7 +147,7 @@ BLE_API void ble_sig_want_fast(void)
     if (bhs.fast || !iv)
         return;
     bhs.fast = 3;
-    if (iv < BLE_CONN_MIN || iv > BLE_CONN_MAX) {
+    if (iv > BLE_CONN_MAX) {                   /* keep a link already at the target interval or faster */
         bhs.fast = 1;
         sig_conn_params(BLE_CONN_MIN, BLE_CONN_MAX, BLE_CONN_TIMEOUT);
     }
@@ -156,7 +156,7 @@ BLE_API void ble_sig_want_fast(void)
 /* Bluetooth audio streams or stops (op_bt.c bt_poll, every main loop). While it streams the link layer refuses the
  * central's faster interval (ble_host_audio, ble_ll.c: a Mac connects at 30 ms, then asks for 7.5 ms itself, LL
  * CONNECTION_PARAM_REQ), and a link faster than BLE_CONN_AUDIO_MIN is asked for BLE_CONN_AUDIO_MIN..MAX, again every
- * BLE_SIG_AUDIO_RETRY_US while it stays fast; once it stops, BLE_CONN_MIN..MAX again. Never over a request of ours under
+ * BLE_SIG_AUDIO_RETRY_US while it stays fast; after audio stops, only links slower than BLE_CONN_MAX need a fast request. Never over a request of ours under
  * way; the link's queue full (MIDI clock, the screen mirror): not sent, asked at the next loop. As master the interval
  * is ours: nothing (2026-10-25, on the FM-1 with a Mac: the request was never sent, the link at 7.5 ms, the audio short of
  * air) */
@@ -193,14 +193,16 @@ BLE_API void ble_sig_audio(int on)
     bhs.asked = 0;
     if (!bhs.slow)
         return;
-    if (iv >= BLE_CONN_MIN && iv <= BLE_CONN_MAX) {
+    if (iv <= BLE_CONN_MAX) {
         bhs.slow = 0;
         return;
     }
     sent = sig_conn_params(BLE_CONN_MIN, BLE_CONN_MAX, BLE_CONN_TIMEOUT);
     BLE_DG(ble_dg.sa_sent += (uint32_t)sent, ble_dg.sa_full += (uint32_t)!sent);
-    if (sent)
+    if (sent) {
         bhs.slow = 0;
+        bhs.fast = 1;                          /* the fast request can need the 15 ms fallback again */
+    }
 }
 
 static void sig_rx(const uint8_t *p, uint16_t n)
@@ -282,6 +284,11 @@ BLE_API void ble_host_rx(const uint8_t *p, uint8_t len, uint8_t start)
         l2cap_frame(bhs.rx, bhs.have);
         bhs.have = 0;
     }
+}
+
+BLE_API void ble_host_tx_prepare(void)
+{
+    ble_att_tx_prepare();
 }
 
 BLE_API void ble_host_event(void)
