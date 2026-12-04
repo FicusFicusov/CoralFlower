@@ -401,7 +401,6 @@ static void view_usb(int x0)
         fb_text_halo(&CF_FONT_UI, x, y + 65, hint, FL_INK, FL_BG, 1);
         fb_text_halo(&CF_FONT_UI, x + prefix_w, y + 65, accent_hint, FL_INK, FL_BG, 1);
         fb_text_halo(&CF_FONT_UI, x + prefix_w + accent_w, y + 65, "!", FL_INK, FL_BG, 1);
-        fb_rect(x + prefix_w, y + 65 + CF_FONT_UI.h, accent_w - 1, 1, FL_INK);
     } else draw_chip_text_c(y + 65, hint, text_ink);
 }
 
