@@ -187,6 +187,12 @@ static int cf_settings_load(void)
                                                    * the tweaked pattern sounds' objects too (read later: cfk_load,
                                                    * cfps_load) */
         st_check_blank((uint32_t)OBJ_CFEDIT0 + (uint32_t)n);
+        if ((uint32_t)OBJ_CFEDIT0 + (uint32_t)n == OBJ_CFPSND) {
+            st_hdr_t h;
+            /* Tidying an old log would roll it into the new stride at boot. */
+            if (st_current(OBJ_CFPSND, &h) >= 0 && st_cfps_legacy)
+                continue;
+        }
         for (k = 0; k < 3u && st_tidy((uint32_t)OBJ_CFEDIT0 + (uint32_t)n) > 0; k++)
             fm1_wdt_feed();
     }
@@ -361,11 +367,11 @@ static void cfps_load(void)
             cfps_saved = cfps_seen = r.check;
         } else {
             /* Defaults already cleared I/J; do not copy the old checksum
-             * into pattern I's first reference. Rewrite in the new format. */
+             * into pattern I's first reference. Save only after a real edit;
+             * idle tidy must not roll the old log into the new stride either. */
             memcpy(cfps.r, r.r, SQ_OLD_NPAT * sizeof cfps.r[0]);
-            cfps.check = cfps_seen = cfps_check();
-            cfps_saved = ~cfps_seen;
-            cfps_changed_ms = fm1_ms;
+            cfps.check = cfps_saved = cfps_seen = cfps_check();
+            cfps_tidy = 1;
         }
     }
 }

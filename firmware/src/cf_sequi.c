@@ -239,12 +239,13 @@ static int sq_from_v5(uint32_t len)
 static void sq_load(void)                        /* power-on */
 {
     uint32_t k, got = 0, len = 0;
-    int ok = 1;
+    int ok = 1, migrated = 0;
     sq_defaults();
     for (k = 0; k < SQ_NCHUNK && sq_chunk_len(k); k++) {
         int n = st_load(sq_chunk_obj(k), (uint8_t *)&sq_st + k * SQ_CHUNK, sq_chunk_len(k));
         ok &= n == (int)sq_chunk_len(k);
-        got |= (uint32_t)(n == (int)sq_chunk_len(k)) << k;
+        got |= (uint32_t)(n == (int)sq_chunk_len(k) && len == k * SQ_CHUNK) << k;
+        sq_saved[k] = n > 0 ? cfs_fnv((uint8_t *)&sq_st + k * SQ_CHUNK, (uint32_t)n) : 0u;
         if (n > 0 && len == k * SQ_CHUNK)        /* (read in a row from the start: an older, shorter store too) */
             len += (uint32_t)n;
     }
@@ -256,25 +257,27 @@ static void sq_load(void)                        /* power-on */
         sq_st.song.n <= SQ_SONG) {
         memset(&sq_st.pat[SQ_OLD_NPAT], 0, (SQ_NPAT - SQ_OLD_NPAT) * sizeof(sq_pat_t));
         sq_st.size = sizeof sq_st;
-        sq_dirty = 1;
-        got = 0;
+        migrated = 1;
+        ok = 1;                                 /* RAM-only migration; the first edit saves changed/missing chunks */
     } else if (!ok && sq_from_v5(len))                  /* (the patterns kept; every object written again) */
         got = 0;
     else if (!ok || sq_st.magic != SQ_MAGIC || sq_st.size != sizeof sq_st ||
         sq_st.check != cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song)) ||
         sq_st.song.n > SQ_SONG)
         sq_defaults();
-    for (k = 0; k < SQ_NCHUNK; k++) {            /* (an object not in flash yet: written at the first save, whatever) */
-        sq_saved[k] = sq_chunk_len(k) ? cfs_fnv((uint8_t *)&sq_st + k * SQ_CHUNK, sq_chunk_len(k)) : 0u;
-        if (!ok || !((got >> k) & 1u))
-            sq_saved[k] = ~sq_saved[k];
-    }
     if (!(sq_st.song.mute & SQ_MUTE_OWN)) {      /* (the mutes of before, every pattern's: each pattern takes them, and
                                                   * the objects that changed are written at the next save) */
-        for (k = 0; k < SQ_NPAT; k++)
+        for (k = 0; k < (migrated ? SQ_OLD_NPAT : SQ_NPAT); k++)
             sq_st.pat[k].mute = (uint8_t)(sq_st.song.mute & ((1u << SQ_NTRK) - 1u));
         sq_st.song.mute = SQ_MUTE_OWN;
-        sq_dirty = 1;
+        if (!migrated)
+            sq_dirty = 1;
+    }
+    if (migrated)
+        sq_st.check = cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song));
+    for (k = 0; k < SQ_NCHUNK; k++) {            /* (an object not in flash yet: written at the first save, whatever) */
+        uint32_t h = sq_chunk_len(k) ? cfs_fnv((uint8_t *)&sq_st + k * SQ_CHUNK, sq_chunk_len(k)) : 0u;
+        sq_saved[k] = ok && ((got >> k) & 1u) && sq_saved[k] == h ? h : ~h;
     }
 }
 #ifdef CF_FLASH_COOP

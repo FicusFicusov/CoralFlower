@@ -539,7 +539,8 @@ int main(void)
         CHECK(!memcmp(cfps.r, old.r, sizeof old.r), "old sound references preserved byte for byte");
         cf_sref_t empty[2][3] = {0};
         CHECK(!memcmp(&cfps.r[8], empty, sizeof empty), "I/J sound references empty after old backup");
-        CHECK(cfps_saved != cfps_seen, "legacy sound references scheduled for migration save");
+        CHECK(cfps_saved == cfps_seen && cfps_tidy, "legacy sound references wait for an edit, including idle tidy");
+        cfps.r[0][0] = old.r[7][1];
         cfps_flush(); cfps_load();
         CHECK(cfps.r[7][1].own && !cfps.r[8][0].own && !cfps.r[9][2].own && cfps_valid(&cfps),
               "migrated sound references survive next save and boot");
