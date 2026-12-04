@@ -1,0 +1,6 @@
+{
+  "what": "Chords after the Orchid, with controls made for the FM-1: one key plays a chord with a bass note. Also 27 scales, an arpeggiator, a sequencer with drums and a song mode, and a pixel flower that grows as you play. Play it over Bluetooth MIDI and record it over USB audio.",
+  "author": "FicusFicusov",
+  "kinds": ["chords"],
+  "play": "https://ficusficusov.github.io/CoralFlower/play/"
+}
