@@ -426,8 +426,7 @@ BLE_API void ble_att_rx(const uint8_t *p, uint16_t n)
     att_error(op, 0, ATT_ERR_PDU);
 }
 
-/* At most BLE_MIDI_PER_EVENT packets per call (RX preparation and end of event). Software ring only;
- * the RX driver's hw_tx_service remains the sole place that loads connection TX buffers. */
+/* the queued MIDI events as notifications, at most BLE_MIDI_PER_EVENT a connection event */
 static void att_midi_out(void)
 {
     uint32_t pkt, t, k;
@@ -466,11 +465,6 @@ static void att_midi_out(void)
         BLE_DG(ble_dgc.gc_wcmd_tx += op == 0x52);
 #endif
     }
-}
-
-BLE_API void ble_att_tx_prepare(void)
-{
-    att_midi_out();
 }
 
 BLE_API void ble_att_event(void)

@@ -1154,10 +1154,8 @@ void ble_wl82_rx_irq(void)              /* IRQ 29, via isr_ble_rx (hal/fm1_ble.h
             BLE_DG(ble_dg.rx_nothing++);
     }
     hw_rx_service();
-    if (conn) {
-        ble_ll_tx_prepare();                              /* software queue only; also used as central */
+    if (conn)
         hw_tx_service();                                   /* after both RX buffers; never from the event IRQ */
-    }
     hw_isr_end(t0);
 }
 

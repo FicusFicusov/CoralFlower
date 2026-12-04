@@ -732,12 +732,6 @@ static void test_master_and_gatt(void)
               in_n == 1 && in_pkt[0] == (0x09u | 0x90u << 8 | 0x3Cu << 16 | 0x64u << 24));
     }
     out_q[out_w++ % 64] = 0x09u | 0x90u << 8 | 0x40u << 16 | 0x50u << 24;
-    {
-        uint32_t wr = bll.wr;
-        ble_ll_tx_prepare();                   /* the driver's pre-TX RX hook, before any event-end callback */
-        check("MIDI out as central: RX preparation queues Write Without Response before event end",
-              out_r == out_w && bll.wr > wr && ble_dgc.gc_wcmd_tx == 1);
-    }
     p_events(3);
     check("MIDI out: a Write Command (Write Without Response) to its MIDI I/O value: 90 40 50",
           P.writes == 1 && P.wcmd[2] == 0x90 && P.wcmd[3] == 0x40 && P.wcmd[4] == 0x50 && ble_dgc.gc_wcmd_tx == 1);

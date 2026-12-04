@@ -143,8 +143,6 @@ BLE_API int ble_ll_hw_connect_ind(const uint8_t *pdu, uint8_t len);
 /* a new data-channel PDU received in the current event: CRC good, not a retransmission (the engine's SN
  * check), empty PDUs may be left out. pdu[0] carries LLID, NESN, SN, MD as received. */
 BLE_API void ble_ll_hw_rx(const uint8_t *pdu, uint8_t len);
-/* after both connection RX buffers, before servicing TX: queue MIDI in the software ring only */
-BLE_API void ble_ll_tx_prepare(void);
 /* a TX buffer is free: the link layer writes the next PDU into pdu (room for 2 + 255 octets:
  * 251 and an encrypted PDU's MIC) and returns its
  * length (2 + payload), or 0 when there is nothing to send (the engine sends an empty PDU). The link layer

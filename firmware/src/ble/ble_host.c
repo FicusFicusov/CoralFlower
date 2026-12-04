@@ -286,11 +286,6 @@ BLE_API void ble_host_rx(const uint8_t *p, uint8_t len, uint8_t start)
     }
 }
 
-BLE_API void ble_host_tx_prepare(void)
-{
-    ble_att_tx_prepare();
-}
-
 BLE_API void ble_host_event(void)
 {
 #if BLE_CENTRAL

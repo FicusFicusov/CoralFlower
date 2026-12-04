@@ -87,8 +87,6 @@ BLE_API int ble_host_audio(void);              /* Bluetooth audio streams: a cen
 BLE_API void ble_host_rx(const uint8_t *p, uint8_t len, uint8_t start);
 /* once per connection event, after the link layer's own work: the host may queue frames */
 BLE_API void ble_host_event(void);
-/* connection RX: queue MIDI only, without the host's event timers or indications */
-BLE_API void ble_host_tx_prepare(void);
 #if BLE_LL_ENC
 /* the LTK (least significant octet first) for Rand and EDIV from LL_ENC_REQ: 1 found, 0 none */
 BLE_API int ble_host_ltk(const uint8_t rand[8], uint16_t ediv, uint8_t ltk[16]);
