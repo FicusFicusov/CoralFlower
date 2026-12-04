@@ -55,7 +55,7 @@ void web_ble_fixture(const char *state)
 {
     bt_model.running = 1;
     bt_model.mode = CF_BLE_VISIBLE;
-    bt_model_peer = bt_model.ready = 1;
+    bt_model_peer = bt_model.ready = strcmp(state, "waiting") != 0;
     bt_model_free_until = 0;
     bt_model_name = !strcmp(state, "mac") ? "MacBook Pro" :
                     !strcmp(state, "long") ? "WWWWWWWWWWWWWWWWWWWW" : 0;

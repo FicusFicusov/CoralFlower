@@ -294,7 +294,7 @@ static void view_usb(int x0)
     uint32_t mode = cf_ble_mode(), events[3] = {cf_usb_host_events(), cf_ble_events_in(), cf_ble_events_out()};
     int bt = cf_ble_ready() || cf_ble_peer_connected(), age[3], i;
     char line[40], status[40];
-    const char *hint = 0, *chip_line = 0;
+    const char *hint = 0, *accent_hint = 0, *chip_line = 0;
     uint8_t text_ink = FL_INK2;
     for (i = 0; i < 3; i++) {
         if (events[i] != cv_link_seen[i]) { cv_link_seen[i] = events[i]; cv_link_ms[i] = cu.now; }
@@ -373,7 +373,7 @@ static void view_usb(int x0)
     } else if (bt) {
         kfmt(line, sizeof line, "connected: MIDI in + out"); hint = "turn [KNOB4] to Unlink";
     } else if (mode == CF_BLE_VISIBLE) {
-        kfmt(line, sizeof line, status); hint = "connect from your MIDI app";
+        kfmt(line, sizeof line, status); hint = "connect from "; accent_hint = "your MIDI app";
     } else if (cf_bt_action == CFBT_SCAN) {
         kfmt(line, sizeof line, "find nearby MIDI keyboards"); hint = "hold [SAVE] to search";
     } else if (!cf_bt_status_starts(status, "Choose DEVICE") && !cf_bt_status_starts(status, "Scanning")) {
@@ -394,6 +394,11 @@ static void view_usb(int x0)
         uint32_t elapsed = cu.now - cf_bt_hold, duration = cf_bt_hold_ms();
         fb_rect(x0 + 8, y + 68, 200, 6, FL_BG1);
         fb_rect(x0 + 8, y + 68, (int)(elapsed >= duration ? 200u : elapsed * 200u / duration), 6, text_ink);
+    } else if (accent_hint) {
+        int prefix_w = fb_text_w(&CF_FONT_UI, hint, 1);
+        int x = (FB_W - prefix_w - fb_text_w(&CF_FONT_UI, accent_hint, 1)) / 2;
+        fb_text_halo(&CF_FONT_UI, x, y + 65, hint, text_ink, FL_BG, 1);
+        fb_text_halo(&CF_FONT_UI, x + prefix_w, y + 65, accent_hint, C_ACC(1), FL_BG, 1);
     } else draw_chip_text_c(y + 65, hint, text_ink);
 }
 
