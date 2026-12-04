@@ -31,7 +31,7 @@ before you install anything.
 - **A bass part under your chords** (you can turn it off), with its own sound and range, plus an octaver that doubles each bass note.
 - **An arpeggiator** with nine patterns, including a strum like the one on the Orchid chord synth. It locks to the
   metronome or to an external MIDI clock.
-- **A sequencer** with eight patterns of chords, bass, drums and one more sound (the layer), and a song made of them.
+- **A sequencer** with ten patterns of chords, bass, drums and one more sound (the layer), and a song made of them.
   REC on the main screen records what you play into a new pattern, after a one-bar count-in.
   In SEQUENCER, turn SELECT to pick a pattern or open SONG. Turn ALGORITHM to select a track or a block in the song.
 - **Six effects** in an order you choose: filter, drive, chorus, phaser, delay and reverb.

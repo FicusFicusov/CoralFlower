@@ -264,6 +264,8 @@ typedef struct {
     cf_sref_t r[SQ_NPAT][3];                      /* the tracks: 0 CHORDS (part 0), 1 BASS (part 1), 2 LAYER (part 2) */
     uint32_t check;
 } cfps_rec_t;
+#define CFPS_OLD_SIZE (12u + SQ_OLD_NPAT * 3u * sizeof(cf_sref_t))
+_Static_assert(sizeof(cfps_rec_t) == 252u, "ten-pattern sound-reference budget");
 _Static_assert(sizeof(cfps_rec_t) <= ST_LMAX(OBJ_CFPSND), "pattern sounds: the record fits one log entry");
 static cfps_rec_t cfps;                             /* (RAM: what the patterns have) */
 static uint32_t cfps_saved, cfps_seen, cfps_changed_ms, cfps_retry_ms;
@@ -330,6 +332,18 @@ static int cfps_valid(const cfps_rec_t *r)
     return r->magic == CFPS_MAGIC && r->npat == SQ_NPAT && r->ntrk == 3u &&
            r->check == cfs_fnv(r, (uint32_t)__builtin_offsetof(cfps_rec_t, check));
 }
+/* CFR1 kept its header and references; the checksum follows npat references.
+ * Validate the stored length before reading either version's checksum. */
+static int cfps_record_valid(const cfps_rec_t *r, uint32_t len)
+{
+    uint32_t check;
+    if (len == sizeof *r)
+        return cfps_valid(r);
+    if (len != CFPS_OLD_SIZE || r->magic != CFPS_MAGIC || r->npat != SQ_OLD_NPAT || r->ntrk != 3u)
+        return 0;
+    memcpy(&check, (const uint8_t *)r + len - sizeof check, sizeof check);
+    return check == cfs_fnv(r, len - sizeof check);
+}
 /* power-on, before the sounds load (cf_ui.c cf_ui_init): what the patterns have (none kept: every track HOME's) */
 static void cfps_load(void)
 {
@@ -340,9 +354,19 @@ static void cfps_load(void)
     if (cr_safe)
         return;
     st_check_blank(OBJ_CFPSND);
-    if (st_load(OBJ_CFPSND, &r, sizeof r) == (int)sizeof r && cfps_valid(&r)) {
-        cfps = r;
-        cfps_saved = cfps_seen = r.check;
+    int len = st_load(OBJ_CFPSND, &r, sizeof r);
+    if (len > 0 && cfps_record_valid(&r, (uint32_t)len)) {
+        if (len == (int)sizeof r) {
+            cfps = r;
+            cfps_saved = cfps_seen = r.check;
+        } else {
+            /* Defaults already cleared I/J; do not copy the old checksum
+             * into pattern I's first reference. Rewrite in the new format. */
+            memcpy(cfps.r, r.r, SQ_OLD_NPAT * sizeof cfps.r[0]);
+            cfps.check = cfps_seen = cfps_check();
+            cfps_saved = ~cfps_seen;
+            cfps_changed_ms = fm1_ms;
+        }
     }
 }
 static void cfps_poll(uint32_t now, int silent)

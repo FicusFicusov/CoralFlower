@@ -771,7 +771,7 @@ static void ui_select(int d)                     /* SELECT: the bass sound, or a
         dm_seq_to = (uint8_t)v;
         return;
     }
-    if (cu.scr == SCR_SQ) {                      /* SEQUENCER: the top row, the patterns A..H and the song (0.7, knob swap
+    if (cu.scr == SCR_SQ) {                      /* SEQUENCER: the top row, the patterns A..J and the song (0.7, knob swap
                                                   * B: the upper knob turns the top row, the owner's pick) */
         sq_algo(d);
         return;

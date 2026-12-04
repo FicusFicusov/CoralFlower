@@ -500,6 +500,7 @@ static void sq_pat_row(int y0)                   /* the patterns' letters and SO
      * box, then a frame, read as a button: "song как кнопка выглядит", "и A как кнопка выглядит"). A pattern with steps
      * in its colour, as its blocks in the song; an empty one dim. Playing: the firefly over it, as over a playing block
      * and a track's playhead (an underline would read as the tab's bar); coming in next: a dot there, blinking */
+    /* 7-pixel glyphs: ten 11-pixel tabs + gaps, then SONG, end at x223. */
     int i, x = 8 + draw_chip(8, y0, "SELECT") + 5;   /* (0.7: SELECT turns the tabs) */
     for (i = 0; i <= (int)SQ_NPAT; i++) {
         char b[6];
@@ -514,9 +515,9 @@ static void sq_pat_row(int y0)                   /* the patterns' letters and SO
         } else {
             str_cpy(b, "SONG", sizeof b);
         }
-        w = fb_text_w(&CF_FONT_UI, b, 1) + 6;
+        w = fb_text_w(&CF_FONT_UI, b, 1) + 4;
         fb_rect(x, y0 + 12, w + 2, 2, FL_BG);    /* (the bars' line kept clear: the garden's dots there read as one) */
-        fb_text_halo(&CF_FONT_UI, x + 3, y0, b, cur ? C_ACC(0) : used ? FL_C(sq_root_ink((uint32_t)i * 7u).ramp, 0) :
+        fb_text_halo(&CF_FONT_UI, x + 2, y0, b, cur ? C_ACC(0) : used ? FL_C(sq_root_ink((uint32_t)i * 7u).ramp, 0) :
                      i == (int)SQ_NPAT ? FL_INK2 : FL_INK3, FL_BG, 1);
         if (cur)
             fb_rect(x, y0 + 12, w, 2, C_ACC(0));   /* (the tab's bar) */
@@ -760,7 +761,7 @@ static void draw_sq_song(void)
         }
     }
     if (!n)                                      /* (an empty song: how to start one) */
-        fb_text_halo(&CF_FONT_UI, 32, SQS_Y0 + 7, "press A..H on the upper keys", FL_INK2, FL_BG, 1);
+        fb_text_halo(&CF_FONT_UI, 32, SQS_Y0 + 7, "press A..J on the upper keys", FL_INK2, FL_BG, 1);
     /* how long it is, on the title's line; what the buttons do with the frame, under the lane */
     secs = cs.bpm ? bars * cs.beats * 60 / cs.bpm : 0;
     kint(b, bars, bars == 1 ? " bar  " : " bars  ");
@@ -786,11 +787,11 @@ static void draw_sq_help(void)
 {
     /* (what the knobs do their cells say: the owner, 2026-10-19, "K1-4 are not needed here") */
     /* (PLAY and REC need no line: the owner, 2026-10-19; REC held undoes any last change, not only a take) */
-    static const char *const TR[] = {"[SELECT] pattern A..H, song", "[ALGO] track", "[EDIT] open the track",
+    static const char *const TR[] = {"[SELECT] pattern A..J, song", "[ALGO] track", "[EDIT] open the track",
                                      "hold [OCT+], turn [SELECT]:", "   copy the pattern there",
                                      "hold [SEL]: clear the track", "hold [REC]: undo last change",
                                      "[GLO] close", 0};
-    static const char *const SO[] = {"upper keys A..H: add at the end", "[ALGO] move the frame",
+    static const char *const SO[] = {"upper keys A..J: add at the end", "[ALGO] move the frame",
                                      "[SEL] remove it  [EDIT] open it", "[PLAY] play from the frame",
                                      "hold [REC]: undo last change", "[GLO] close", 0};
     /* (no "[SEQ] home": SEQ's way home is no news, "лишнее", the owner on rc4) */

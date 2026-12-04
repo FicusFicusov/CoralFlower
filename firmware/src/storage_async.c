@@ -57,6 +57,7 @@ static int st_async_put(uint32_t obj, const void *src, uint32_t len, uint32_t ho
     st_async.obj = obj; st_async.len = len; st_async.done = done;
     st_async.is_delta = st_async.erase_only = 0; st_async.pos = 0;
     cur = st_current(obj, &h);
+    how = st_write_how(obj, how);
     if (ST_LOGGED(obj) && cur >= 0 && !(how & (ST_ROLL | ST_WHOLE)) && len == h.len &&
         (n = st_dprepare(obj, cur, &h, st_async.data, len, st_async.delta)) >= 0) {
         st_async.is_delta = 1; st_async.copy = (uint32_t)cur;
@@ -74,7 +75,7 @@ static int st_async_put(uint32_t obj, const void *src, uint32_t len, uint32_t ho
     st_async.at = st_sector(obj, copy) + st_data(obj, e); st_async.count = len;
     h.magic = ST_MAGIC; h.type = (uint16_t)obj; h.slot = (uint16_t)copy;
     h.seq = seq + 1u; h.len = len; h.crc = st_crc32(st_async.data, len);
-    h.rsv[0] = e ? e : 0xFFFFFFFFu; h.rsv[1] = 0xFFFFFFFFu;
+    h.rsv[0] = e ? e : 0xFFFFFFFFu; h.rsv[1] = ST_STRIDE_MARK(obj);
     h.hcrc = st_crc32(&h, sizeof h - 4u); st_async.header = h;
     st_async.phase = !e && !st_is_blank(obj, copy) ? STA_ERASE : STA_DATA;
     st_set_blank(obj, copy, 0);
@@ -129,7 +130,7 @@ static void st_async_poll(void)
     case STA_WRITING:
         rc = st_io_poll(); if (!rc) st_async.phase = STA_DATA; break;
     case STA_HEADER:
-        rc = st_io_begin(base + st_entry(st_async.obj, st_async.entry), (const uint8_t *)&st_async.header, 32u);
+        rc = st_io_begin(base + st_write_entry(st_async.obj, st_async.entry), (const uint8_t *)&st_async.header, 32u);
         st_async.phase = STA_COMMITTING; break;
     case STA_COMMITTING:
         rc = st_io_poll(); if (!rc) st_async.phase = STA_VERIFY; break;
@@ -137,7 +138,7 @@ static void st_async_poll(void)
         /* Exact readback also verifies every prepared CRC/commit byte. No
          * st_current here: a foreground caller can own st_buf during drain. */
         if (!st_async.is_delta && !st_async.pos) {
-            rc = st_read(base + st_entry(st_async.obj, st_async.entry), b, sizeof b);
+            rc = st_read(base + st_write_entry(st_async.obj, st_async.entry), b, sizeof b);
             if (!rc && memcmp(b, &st_async.header, sizeof b)) rc = -7;
         }
         n = st_async.count - st_async.pos;

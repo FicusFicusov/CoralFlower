@@ -268,12 +268,19 @@ static uint8_t ota_touched;                      /* this session erased the stag
 
 static int ota_stage(void)                       /* steps 1..6; 0 = host said success */
 {
-    static uint8_t hdr[0x400], b[512], mine[512];
+    /* The header is dead when ota_ufw returns. Only the two comparison
+     * buffers coexist afterwards; decoding host messages stays in ota_dec. */
+    static union {
+        uint8_t hdr[0x400];
+        struct { uint8_t b[512], mine[512]; } data;
+    } scratch;
+    _Static_assert(sizeof scratch == 1024u, "update scratch RAM budget");
+    uint8_t *b = scratch.data.b, *mine = scratch.data.mine;
     uint32_t i, n, ota_off, ota_len, fl_off, fl_len, c, len, own, official;
     int rc;
     /* 1. UFW header + entry list */
     ota_show(1, 0);
-    if ((rc = ota_ufw(hdr, &fl_off, &fl_len, &ota_off, &ota_len)) != 0)
+    if ((rc = ota_ufw(scratch.hdr, &fl_off, &fl_len, &ota_off, &ota_len)) != 0)
         return rc;
     if (!fl_off || !ota_off)
         return -3;

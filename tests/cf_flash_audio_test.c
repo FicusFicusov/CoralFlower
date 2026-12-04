@@ -249,13 +249,13 @@ static void sequence_save_inputs(void) {
     CHECK(seq_edit_done==1&&sq_st.pat[1].hit[0][0]==3,"drum key edits live RAM during sequence save");
     CHECK(sq_dirty,"edit received during save remains pending");
     for(unsigned k=0;k<SQ_NCHUNK&&sq_chunk_len(k);k++)
-        CHECK(st_load(OBJ_CFSEQ0+k,(uint8_t*)&disk+k*SQ_CHUNK,sq_chunk_len(k))==(int)sq_chunk_len(k),"saved sequence chunk reads back");
+        CHECK(st_load(sq_chunk_obj(k),(uint8_t*)&disk+k*SQ_CHUNK,sq_chunk_len(k))==(int)sq_chunk_len(k),"saved sequence chunk reads back");
     CHECK(disk.pat[1].hit[0][0]==2,"save holds a stable snapshot across pattern/chunk boundaries");
     CHECK(disk.check==cfs_fnv(&disk.song,sizeof disk-__builtin_offsetof(sq_store_t,song)),"stored sequence has a consistent global checksum");
     sq_save_write();
     CHECK(!sq_dirty,"following save retains the new key edit");
     for(unsigned k=0;k<SQ_NCHUNK&&sq_chunk_len(k);k++)
-        CHECK(st_load(OBJ_CFSEQ0+k,(uint8_t*)&disk+k*SQ_CHUNK,sq_chunk_len(k))==(int)sq_chunk_len(k),"updated sequence chunk reads back");
+        CHECK(st_load(sq_chunk_obj(k),(uint8_t*)&disk+k*SQ_CHUNK,sq_chunk_len(k))==(int)sq_chunk_len(k),"updated sequence chunk reads back");
     CHECK(disk.pat[1].hit[0][0]==3&&disk.check==cfs_fnv(&disk.song,sizeof disk-__builtin_offsetof(sq_store_t,song)),"next snapshot preserves edit and checksum");
     printf("SEQUENCE INPUT injected=%u stored_first=2 stored_next=%u dirty=%u\n",seq_edit_done,disk.pat[1].hit[0][0],sq_dirty);
     cu.scr=SCR_HOME;cf_send_config();

@@ -2,12 +2,12 @@
  * CoralFlower: the SEQUENCER screens' controls (the data: cf_seqd.c; the pictures: cf_seqv.c). Included by cf_ui.c.
  *
  *   SEQ         METRONOME, again the SEQUENCER, again HOME
- *   SEQUENCER   a pattern's four tracks, or the song. SELECT turns the pattern (A..H, then the song), ALGORITHM
+ *   SEQUENCER   a pattern's four tracks, or the song. SELECT turns the pattern (A..J, then the song), ALGORITHM
  *               picks the track (0.7, knob swap B: the upper knob the top row, the lower the list under it; the
  *               owner's pick), EDIT opens it; the knobs are the picked track's (the owner, 2026-10-18: the
  *               tracks' controls at hand, the metronome on its own screen): K1 VOLUME, K2 SOUND (DRUMS: KIT),
  *               K3 KEY (the pattern follows HOME's key or stays), K4 MUTE.
- *   the song    a row of patterns, typed: the upper keys are the patterns A..H, a key puts its pattern after the
+ *   the song    a row of patterns, typed: the upper keys are the patterns A..J, a key puts its pattern after the
  *               frame (the owner, 2026-10-18: three knobs to put B after A "непонятно, неинтуитивно"). ALGORITHM
  *               moves the frame (0.7), K1 changes the pattern in it, K2 moves it along, SEL takes it out (the pattern stays),
  *               EDIT goes to that pattern, PLAY plays from it.
@@ -21,6 +21,7 @@
 
 static void ui_open(uint32_t scr);
 static void cf_pop(uint32_t kind, uint32_t ms);
+_Static_assert(SQ_NPAT <= CF_NUPPER, "song patterns fit the upper keys");
 #define SQ_SONGPG SQ_NPAT                        /* squ.pat: the song */
 static const char *const SQ_TRK_NAME[SQ_NTRK] = {"Chords", "Bass", "Layer", "Drums"};
 
@@ -89,10 +90,11 @@ static void sq_hint_once(uint32_t bit);
 #define SQ_ST(p) sq_steps((p), squ.trk, squ.bar)    /* the frame's bar's steps in the open track */
 #define SQ_SU(p) (SQ_U / SQ_ST(p))               /* .. a step's time there (1/24 of a beat) */
 /* ------------------------------------------------------------- flash --- */
-/* the patterns and the song in flash, six objects of sq_st, written once a change has rested and nothing sounds
+/* the patterns and the song in flash, seven objects of sq_st, written once a change has rested and nothing sounds
  * (an erase stops the audio ~45 ms: never while the sequencer plays), only the objects that changed */
 #define SQ_CHUNK 3840u
-#define SQ_NCHUNK 6u
+#define SQ_NCHUNK 7u
+static uint32_t sq_chunk_obj(uint32_t k) { return k < 6u ? OBJ_CFSEQ0 + k : OBJ_CFSEQ6; }
 static uint8_t sq_dirty;
 static uint32_t sq_changed_ms, sq_retry_ms;
 static uint32_t sq_saved[SQ_NCHUNK];             /* each object's FNV as it was last written or read */
@@ -216,11 +218,11 @@ static void sq_defaults(void)
 static int sq_from_v5(uint32_t len)
 {
     uint8_t *b = (uint8_t *)sq_st.pat;
-    uint32_t i, l, j, osz = __builtin_offsetof(sq_store_t, pat) + SQ_NPAT * SQ_PAT5;
+    uint32_t i, l, j, osz = __builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * SQ_PAT5;
     if (len != osz || sq_st.magic != SQ_MAGIC5 || sq_st.size != osz ||
         sq_st.check != cfs_fnv(&sq_st.song, osz - __builtin_offsetof(sq_store_t, song)) || sq_st.song.n > SQ_SONG)
         return 0;
-    for (i = SQ_NPAT; i-- > 0;) {
+    for (i = SQ_OLD_NPAT; i-- > 0;) {
         for (j = SQ_PAT5; j-- > 0;)              /* (the bytes moved up, from the top: no memmove on the device) */
             b[i * sizeof(sq_pat_t) + j] = b[i * SQ_PAT5 + j];
         for (j = SQ_PAT5; j < sizeof(sq_pat_t); j++)
@@ -228,6 +230,7 @@ static int sq_from_v5(uint32_t len)
         for (l = 0; l < SQ_NLANE; l++)
             sq_st.pat[i].dlev[l] = 100;
     }
+    memset(&sq_st.pat[SQ_OLD_NPAT], 0, (SQ_NPAT - SQ_OLD_NPAT) * sizeof(sq_pat_t));
     sq_st.magic = SQ_MAGIC;
     sq_st.size = sizeof sq_st;
     sq_dirty = 1;
@@ -237,14 +240,25 @@ static void sq_load(void)                        /* power-on */
 {
     uint32_t k, got = 0, len = 0;
     int ok = 1;
+    sq_defaults();
     for (k = 0; k < SQ_NCHUNK && sq_chunk_len(k); k++) {
-        int n = st_load(OBJ_CFSEQ0 + k, (uint8_t *)&sq_st + k * SQ_CHUNK, sq_chunk_len(k));
+        int n = st_load(sq_chunk_obj(k), (uint8_t *)&sq_st + k * SQ_CHUNK, sq_chunk_len(k));
         ok &= n == (int)sq_chunk_len(k);
         got |= (uint32_t)(n == (int)sq_chunk_len(k)) << k;
         if (n > 0 && len == k * SQ_CHUNK)        /* (read in a row from the start: an older, shorter store too) */
             len += (uint32_t)n;
     }
-    if (!ok && sq_from_v5(len))                  /* (the patterns kept; every object written again) */
+    /* The old last chunk is shorter; an unrelated stale seventh chunk is
+     * ignored. Validate the old checksum before clearing the added patterns. */
+    uint32_t oldsz = __builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * sizeof(sq_pat_t);
+    if (len == oldsz && sq_st.magic == SQ_MAGIC && sq_st.size == oldsz &&
+        sq_st.check == cfs_fnv(&sq_st.song, oldsz - __builtin_offsetof(sq_store_t, song)) &&
+        sq_st.song.n <= SQ_SONG) {
+        memset(&sq_st.pat[SQ_OLD_NPAT], 0, (SQ_NPAT - SQ_OLD_NPAT) * sizeof(sq_pat_t));
+        sq_st.size = sizeof sq_st;
+        sq_dirty = 1;
+        got = 0;
+    } else if (!ok && sq_from_v5(len))                  /* (the patterns kept; every object written again) */
         got = 0;
     else if (!ok || sq_st.magic != SQ_MAGIC || sq_st.size != sizeof sq_st ||
         sq_st.check != cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song)) ||
@@ -304,7 +318,7 @@ static void sq_save_write(void)                  /* the objects that changed, no
         uint32_t h = cfs_fnv(src, sq_chunk_len(k));
         if (h == sq_saved[k])
             continue;
-        if (st_save(OBJ_CFSEQ0 + k, src, sq_chunk_len(k)))
+        if (st_save(sq_chunk_obj(k), src, sq_chunk_len(k)))
             err = 1;
         else
             sq_saved[k] = h;
@@ -996,7 +1010,7 @@ static void sq_clear(void)
     }
 }
 
-/* the song: an upper key A..H puts its pattern at the end, where the "+" waits, and the frame goes to it (an empty
+/* the song: an upper key A..J puts its pattern at the end, where the "+" waits, and the frame goes to it (an empty
  * pattern is said so, not put). It went in after the frame once, and the "+" moved with the frame: the owner read it
  * as out of place, 2026-10-19 ("плюс съехал"); a block goes elsewhere with MOVE (K2) */
 static void sq_song_add(uint32_t pat)
@@ -1031,7 +1045,7 @@ static void sq_song_remove(void)
     uint32_t i;
     if (!g->n)
         return;
-    sqh.busy = 0;                                /* (each tap its own undo step, as a key A..H) */
+    sqh.busy = 0;                                /* (each tap its own undo step, as a key A..J) */
     sq_undo_poll();
     for (i = squ.slot; i + 1u < g->n; i++)
         g->pat[i] = g->pat[i + 1u];
@@ -1396,7 +1410,7 @@ static void sq_home_rec_r(uint32_t r, int counted)
     int f, under = r < DM_N, live = under && !counted && cf_sn.dm_on && cf_sn.dm_r == r;
     f = sq_home_free();
     if (f < 0) {
-        cf_message("All 8 patterns are used:\nclear one in the SEQUENCER");
+        cf_message("All 10 patterns are used:\nclear one in the SEQUENCER");
         return;
     }
     squ.pat = (uint8_t)f;
@@ -1770,7 +1784,7 @@ static const char *sq_snd_name(uint32_t pat, uint32_t part)   /* its K2 cell: HO
 
 /* power-on, the patterns read in (cf_ui.c cf_ui_init): PLAY on HOME plays what it played before the power-off, the
  * pattern or the song from the block its frame was on (the owner, 2026-10-21: "Как оставил"; stopped, on HOME) */
-_Static_assert(SQ_SONG <= 64u && SQ_NPAT <= 8u, "settings: cs.resume holds a block or a pattern");
+_Static_assert(SQ_SONG <= 64u && SQ_NPAT <= 64u, "settings: cs.resume holds a block or a pattern");
 static void sq_resume(void)
 {
     uint32_t r = cs.resume;
@@ -1781,8 +1795,8 @@ static void sq_resume(void)
             return;
         sqk.song = 1;
         squ.slot = (uint8_t)((r & 0x3Fu) < sq_st.song.n ? (r & 0x3Fu) : 0u);
-    } else if ((r & 7u) < SQ_NPAT && sq_has(r & 7u)) {
-        sqk.last = (uint8_t)(r & 7u);
+    } else if ((r & 0x3Fu) < SQ_NPAT && sq_has(r & 0x3Fu)) {
+        sqk.last = (uint8_t)(r & 0x3Fu);
     }
 }
 static void sq_home_poll(void)                   /* every frame */
@@ -2207,7 +2221,7 @@ static void sq_pick(int d)
 }
 
 /* the drums' key caps: the upper row names the drums, the lower row is the bar's steps; the song's: the upper row the
- * patterns A..H (the one in the frame lit, an empty one dark), the lower row nothing */
+ * patterns A..J (the one in the frame lit, an empty one dark), the lower row nothing */
 static int sq_keycap(int key, cf_keycap_t *o)    /* returns 1: the cap is the sequencer's */
 {
     sq_pat_t *p = sq_cur();

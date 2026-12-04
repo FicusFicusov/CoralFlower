@@ -210,11 +210,8 @@ WEB_EXPORT int web_restore(const uint8_t *b, uint32_t len)
         off += 8u;
         if (off + sz > len)
             return -1;
-        /* (cf_backup.c crb_obj: the backup's ids to storage.c's objects) */
-        uint32_t ob = id == 30u ? CF_SET_OBJ : id == 31u ? OBJ_CFLOOP : id >= 60u ? OBJ_CFTWK0 + id - 60u
-                    : id == 59u ? OBJ_CFPSND : id >= 56u ? OBJ_CFEDIT0 + id - 56u : id >= 50u ? OBJ_CFSEQ0 + id - 50u
-                    : id == 8u ? OBJ_FM6BANK : id == 9u ? OBJ_VASTORE : id >= 10u ? OBJ_FM6STORE0 + id - 10u
-                    : OBJ_UPRESET0 + id - 6u;
+        /* Use the firmware's explicit ID map, including the seventh pattern chunk. */
+        uint32_t ob = crb_obj(id);
         if (sz && st_put(ob, b + off, sz, ST_WHOLE))
             return -2 - (int)id * 100;
         off += sz;

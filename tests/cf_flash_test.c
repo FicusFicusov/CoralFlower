@@ -128,10 +128,141 @@ static void cuts(unsigned chip,unsigned swap,unsigned kind) {
     CHECK(st_load(ST_LOG_OBJ,got,sizeof got)==200,"warm reset retains readable committed record");
     printf("POWER_CUT chip=%s sus=%u kind=%u cut_points=%u\n",chip?"UCUN":"Puya",swap,kind,total);
 }
+/* M-UPGRADE portable core: a synchronous host and NOR fixture exercise the
+ * header/data scratch union, decoder independence, success and failed retry. */
+#define FELUCCA_ID "FM-1_930"
+#define FELUCCA_OTA_DRYRUN 0
+#include "../firmware/src/ota.c"
+static uint8_t update_package[0x10000], update_response[640];
+static uint32_t update_response_len, update_time, update_commits;
+static int update_bad_head;
+static uint32_t ota_now_ms(void) { return update_time++; }
+static void ota_idle(void) { update_time++; }
+static void ota_show(uint32_t step, int32_t code) { (void)step; (void)code; }
+static int ota_erase(uint32_t off) {
+    if(off<OTA_AREA || off+4096>OTA_AREA+OTA_AREA_LEN || (off&4095)) return -8;
+    memset(nor+off,255,4096);return 0;
+}
+static int ota_prog(uint32_t off, const void *p, uint32_t n) {
+    if(off<OTA_AREA || off+n>OTA_AREA+OTA_AREA_LEN) return -8;
+    for(uint32_t i=0;i<n;i++)nor[off+i]&=((const uint8_t *)p)[i];
+    return 0;
+}
+static int ota_fread(uint32_t off, void *p, uint32_t n) { return st_read(off,p,n); }
+static void ota_commit(const uint8_t *p) {
+    CHECK(ota_rd32(p+72)==OTA_AREA && ota_crc16(p+2,78,0)==ota_rd16(p),"update commit record valid");
+    update_commits++;
+}
+static int ota_frame_get(const uint8_t **p, uint32_t *n) {
+    *p=update_response; *n=update_response_len; return *n != 0;
+}
+static void ota_frame_done(void) { update_response_len=0; }
+static int ota_wire_send(const uint8_t *p, uint32_t n) {
+    uint8_t request[64], response[527];
+    uint32_t d=ota_unpack7(p+1,n-2,request,sizeof request), addr, len, sum=0;
+    if(d!=15 || request[2]!=0x30) return 0;
+    addr=ota_rd32(request+7);len=ota_rd16(request+11);
+    CHECK(len<=512,"update read fits response buffer");
+    memset(response,0,sizeof response); response[1]=0x59;response[2]=0x30;
+    ota_wr32(response+3,len+8); ota_wr32(response+7,addr);ota_wr32(response+11,len);
+    if(addr==0xE0000000u) memcpy(response+14,"success",8);
+    else {
+        CHECK(addr+len<=sizeof update_package,"update request within package");
+        memcpy(response+14,update_package+addr,len);
+        if(update_bad_head && addr==0) response[14]^=1;
+    }
+    for(uint32_t i=6;i<len+14;i++)sum+=response[i];
+    response[len+14]=(uint8_t)~sum;
+    update_response_len=ota_pack7(response,len+15,update_response);
+    return 0;
+}
+static void update_crc_tail(uint8_t *p,uint32_t n,uint32_t want) {
+    uint32_t prefix=ota_crc16(p,n-2,0);
+    for(uint32_t i=0;i<65536;i++) {
+        ota_wr16(p+n-2,i);
+        if(ota_crc16(p+n-2,2,prefix)==want)return;
+    }
+    CHECK(0,"CRC fixture has a matching tail");
+}
+static void update_scratch(void) {
+    const uint32_t off=0x8000,len=600;
+    uint8_t *hdr=update_package,*outer=update_package+off,*body=outer+32;
+    start(0,0);memset(nor,255,sizeof nor);memset(update_package,0,sizeof update_package);
+    ota_wr32(body+4,4096);ota_wr32(body+8,0x01C0A800u);
+    ota_wr16(body,ota_crc16(body+2,30,0));memcpy(body+0x28,"FELUCCA-LOADER-1",16);
+    ota_wr16(outer+2,ota_crc16(body,len,0));ota_wr32(outer+4,32);ota_wr32(outer+8,len);
+    outer[12]=0x41;ota_wr16(outer,ota_crc16(outer+2,30,0));
+    ota_wr16(hdr+8,2);
+    ota_wr32(hdr+0x40+8,0x4000);ota_wr32(hdr+0x40+12,0x1000);
+    ota_wr16(hdr+0x90,100);ota_wr32(hdr+0x90+8,off);ota_wr32(hdr+0x90+12,len+32);
+    ota_jl_enc(hdr+0x40,0x50);ota_jl_enc(hdr+0x90,0x50);
+    ota_wr16(hdr+2,ota_crc16(hdr+0x40,0xa0,0));ota_wr16(hdr,ota_crc16(hdr+2,0x3e,0));ota_jl_enc(hdr,0x40);
+    update_bad_head=1;
+    CHECK(ota_session()==-2 && !update_commits,"bad header refuses before staging");
+    update_bad_head=0;
+    CHECK(ota_session()==0 && update_commits==1,"retry stages and commits own loader with shared scratch");
+    CHECK(!memcmp(nor+OTA_AREA+32,body,len),"staged loader equals package after scratch reuse");
+    CHECK(ota_crc16(nor+OTA_AREA+2,30,0)==ota_rd16(nor+OTA_AREA),"staged head is valid");
+    /* Official loader: b and mine must remain independent during all 32
+     * boot-header comparisons, including a rejected head and another retry. */
+    ota_wr32(outer+8,OTA_LDR_LEN);
+    update_crc_tail(body,OTA_LDR_LEN,OTA_LDR_DCRC);
+    ota_wr16(outer+2,OTA_LDR_DCRC);
+    update_crc_tail(outer+2,30,OTA_LDR_HCRC);ota_wr16(outer,OTA_LDR_HCRC);
+    ota_jl_enc(hdr,0x40);ota_jl_enc(hdr+0x90,0x50);
+    ota_wr32(hdr+0x90+12,OTA_LDR_LEN+32);ota_jl_enc(hdr+0x90,0x50);
+    ota_wr16(hdr+2,ota_crc16(hdr+0x40,0xa0,0));ota_wr16(hdr,ota_crc16(hdr+2,0x3e,0));ota_jl_enc(hdr,0x40);
+    memcpy(nor,update_package+0x4000,0x4000);nor[0x1234]^=1;
+    CHECK(ota_session()==-5 && update_commits==1,"official loader rejects mismatching boot head");
+    nor[0x1234]^=1;
+    CHECK(ota_session()==0 && update_commits==2,"official loader comparison uses independent b and mine");
+    CHECK(!memcmp(nor+OTA_AREA+32,body,OTA_LDR_LEN),"official loader staged intact");
+    printf("OTA scratch: own/official loaders, failed headers, retries and commits checked\n");
+}
+
+static void legacy_sound_migration(unsigned chip) {
+    uint8_t old[204], next[252], got[252];
+    uint32_t obj=OBJ_CFPSND,base=st_sector(obj,0);
+    st_hdr_t h;
+    start(chip,0);memset(nor,255,sizeof nor);memset(old,17,sizeof old);
+    memset(next,0,sizeof next);memcpy(next,old,sizeof old);next[240]=91;
+    memset(&h,255,sizeof h);h.magic=ST_MAGIC;h.type=obj;h.slot=0;h.seq=1;h.len=sizeof old;
+    h.crc=st_crc32(old,sizeof old);h.hcrc=st_crc32(&h,sizeof h-4);
+    memcpy(nor+base,&h,sizeof h);memcpy(nor+base+256,old,sizeof old);
+    memcpy(snapshot,nor,sizeof nor);
+#ifdef ST_ASYNC
+    CHECK(st_async_put(obj,next,sizeof next,0,0)==0,"queue legacy sound migration");
+    /* Force a foreground read of the old copy during the background write. */
+    CHECK(st_current(obj,&h)>=0 && st_cfps_legacy,"old geometry remains readable during migration");
+    st_async_drain();
+#else
+    CHECK(st_save(obj,next,sizeof next)==0,"sync legacy sound migration");
+#endif
+    CHECK(st_load(obj,got,sizeof got)==sizeof next && !memcmp(got,next,sizeof next),"migrated sounds exact");
+    unsigned total=fnor.events;
+    for(unsigned cut=1;cut<=total;cut++) {
+        memcpy(nor,snapshot,sizeof nor);start(chip,0);fnor.cut_at=cut;
+        if(!setjmp(fnor_jump)) {
+#ifdef ST_ASYNC
+            st_async_put(obj,next,sizeof next,0,0);st_async_drain();
+#else
+            st_save(obj,next,sizeof next);
+#endif
+        }
+        start(chip,0);
+        int n=st_load(obj,got,sizeof got);
+        CHECK((n==sizeof old&&!memcmp(got,old,sizeof old)) || (n==sizeof next&&!memcmp(got,next,sizeof next)),
+              "interrupted sound migration keeps old or new record");
+    }
+    printf("SOUND MIGRATION chip=%u cut_points=%u\n",chip,total);
+}
+
 int main(int argc,char **argv) {
     for(unsigned chip=0;chip<2;chip++)for(unsigned swap=0;swap<2;swap++) {
         transactions(chip,swap);if(argc>1)continue;faults(chip,swap);
         for(unsigned kind=0;kind<3;kind++)cuts(chip,swap,kind);
     }
+    update_scratch();
+    legacy_sound_migration(0);legacy_sound_migration(1);
     printf("FLASH checks=%u failures=%u\n",checks,failed);return failed?1:0;
 }

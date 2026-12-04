@@ -171,6 +171,77 @@ static void check_clear_cue(unsigned change)
     CHECK(!memcmp(&cleared, &sq_st.pat[0], sizeof cleared), "redo restores the clear and its range");
 }
 
+/* I/J use the same physical controls, undo and idle autosave as A..H. */
+static void check_ten_patterns(void)
+{
+    sq_pat_t saved[2];
+    tap_button(EMU_B_SEQ);
+    tap_button(EMU_B_SEQ);
+    turn_knob(EMU_E_SELECT, 8);
+    CHECK(cu.scr == SCR_SQ && squ.pat == 8, "SELECT reaches I");
+    for (unsigned p = 8; p < 10; p++) {
+        CHECK(squ.pat == p && sq_empty(&sq_st.pat[p]), "new pattern starts empty");
+        tap_button(EMU_B_EDIT);
+        tap_key(7 + (p - 8) * 2);
+        turn_knob(EMU_E_K3, -3);
+        web_step(800);
+        CHECK(sq_st.pat[p].nev == 1, "a chord is recorded in I/J");
+        tap_button(EMU_B_SAVE);
+        if (p == 8) turn_knob(EMU_E_SELECT, 1);
+    }
+    CHECK(squ.pat == 9, "SELECT reaches J after I");
+    /* A separate mute action, then undo and redo without changing its notes. */
+    web_step(800);
+    turn_knob(EMU_E_K4, 1);
+    web_step(800);
+    CHECK(sq_st.pat[9].mute & 1u, "J can be muted");
+    undo_or_redo();
+    CHECK(!(sq_st.pat[9].mute & 1u) && sq_st.pat[9].nev == 1, "J undo preserves notes");
+    undo_or_redo();
+    CHECK(sq_st.pat[9].mute & 1u, "J redo restores mute");
+    undo_or_redo();
+    web_step(8000);
+    CHECK(!sq_dirty, "idle Autosave completed without a backup LIST");
+    saved[0] = sq_st.pat[8]; saved[1] = sq_st.pat[9];
+    sq_defaults(); sq_load();
+    CHECK(!memcmp(saved, &sq_st.pat[8], sizeof saved), "I and J survive a save and reload");
+    for (unsigned p = 8; p < 10; p++) {
+        cs.resume = CF_RESUME_ON | p;
+        sqk.last = 0xff; sq_resume();
+        CHECK(sqk.last == p, "power-on resume keeps I/J without truncation");
+    }
+    turn_knob(EMU_E_SELECT, 1);
+    CHECK(squ.pat == SQ_SONGPG, "SELECT reaches SONG after J");
+    unsigned upper = 0;
+    for (unsigned key = 0; key < CF_NKEYS; key++) {
+        if (!cf_key_is_upper((int)key)) continue;
+        if (upper == 8 || upper == 9) tap_key(key);
+        upper++;
+    }
+    CHECK(sq_st.song.n == 2 && sq_st.song.pat[0] == 8 && sq_st.song.pat[1] == 9,
+          "ninth and tenth upper keys append I and J in order");
+    upper = 0;
+    for (unsigned key = 0; key < CF_NKEYS; key++) {
+        if (!cf_key_is_upper((int)key)) continue;
+        cf_keycap_t cap = {0};
+        CHECK(sq_keycap((int)key, &cap), "song owns its upper keys");
+        if (upper == 8) CHECK(cap.top[0] == 'I' && cap.style == KC_BTN, "I key has a filled pattern");
+        if (upper == 9) CHECK(cap.top[0] == 'J' && cap.style == KC_ON, "J in the frame is lit");
+        if (upper == 0) CHECK(cap.style == KC_OFF, "empty A key stays dark");
+        upper++;
+    }
+    turn_knob(EMU_E_ALGO, -1);
+    tap_button(EMU_B_PLAY);
+    CHECK(sqp.song && sqp.pat == 8, "song starts playing I");
+    for (unsigned i = 0; i < 200 && sqp.pat == 8; i++) web_step(50);
+    CHECK(sqp.song && sqp.pat == 9, "song advances to J");
+    tap_button(EMU_B_PLAY);
+    web_step(8000);
+    sq_defaults(); sq_load();
+    CHECK(sq_st.song.n == 2 && sq_st.song.pat[0] == 8 && sq_st.song.pat[1] == 9,
+          "song containing I/J survives Autosave and reload");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -179,7 +250,8 @@ int main(int argc, char **argv)
     }
     web_boot();
     web_step(1900);
-    if (str_eq(argv[1], "copy-other")) check_rhythm_copy(0, -1);
+    if (str_eq(argv[1], "ten-patterns")) check_ten_patterns();
+    else if (str_eq(argv[1], "copy-other")) check_rhythm_copy(0, -1);
     else if (str_eq(argv[1], "copy-same")) check_rhythm_copy(1, -1);
     else if (str_eq(argv[1], "copy-empty")) check_rhythm_copy(2, -1);
     else if (str_eq(argv[1], "copy-cancel-play")) check_rhythm_copy(0, EMU_B_PLAY);

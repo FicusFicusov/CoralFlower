@@ -13,7 +13,8 @@
  * the 16 lower keys; x 2 in a bar of more than 4 beats). The song is a row of patterns played in turn. Included by
  * cf_out.c (the audio side plays it; the UI edits it between blocks). */
 
-#define SQ_NPAT 8u                               /* patterns A..H */
+#define SQ_OLD_NPAT 8u                           /* CFQ5/CFQ6 saves before I/J */
+#define SQ_NPAT 10u                               /* patterns A..J */
 #define SQ_BARS 8u                               /* bars a pattern can have */
 #define SQ_MAXST 32u                             /* steps a bar can have */
 #define SQ_NLANE 11u                             /* drum lanes, one an upper key: kick, snare, clap, hat, open hat,
@@ -87,7 +88,7 @@ typedef struct {
 } sq_song_t;
 #define SQ_MUTE_OWN 0x80u
 
-/* all of it in one block, as flash keeps it (cf_sequi.c: six objects of it) */
+/* all of it in one block, as flash keeps it (cf_sequi.c: seven objects of it) */
 #define SQ_MAGIC 0x36514643u                     /* "CFQ6" (CFQ5: no drum levels, read in: sq_load; CFQ4: one first
                                                   * bar for every track; CFQ3: one count of bars; CFQ2: 1/96 of a bar,
                                                   * the drums at 1/48; CFQ1: positions in steps, a grid a bar) */
@@ -101,6 +102,7 @@ typedef struct {
     sq_song_t song;
     sq_pat_t pat[SQ_NPAT];
 } sq_store_t;
+_Static_assert(sizeof(sq_store_t) == 25408u, "ten-pattern store RAM and NOR budget");
 static sq_store_t sq_st;                         /* (RAM, not the pool: the pool is the engines', 2026-10-18) */
 
 /* the drum kits (KIT, PRESETS on DRUMS): the DRUM engine's eight knobs set together (eng_drum.c: KIT, TUNE, TONE,

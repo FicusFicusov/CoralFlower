@@ -420,7 +420,7 @@ static void dm_make_pattern(void)
         return;                                  /* (a take under way: REC ends it first) */
     f = sq_home_free();
     if (f < 0) {
-        cf_message("All 8 patterns are used:\nclear one in the SEQUENCER");   /* (as REC says it) */
+        cf_message("All 10 patterns are used:\nclear one in the SEQUENCER");   /* (as REC says it) */
         return;
     }
     if (cf_sn.dm_on)
@@ -451,7 +451,7 @@ static void dm_make_pattern(void)
     cf_message(m);
 }
 
-/* hold OCT+, turn SELECT on the rhythm page: the rhythm into a pattern A..H whose Drums track is empty, its chords
+/* hold OCT+, turn SELECT on the rhythm page: the rhythm into a pattern A..J whose Drums track is empty, its chords
  * stay (0.7, the owner's pick: way 1 of the Designer's sheet). OCT+ goes on its release here, as on the SEQUENCER: a
  * tap is OCT+, a turn while it is held picks the pattern, letting go puts the rhythm there */
 static void dm_rhythm_into(sq_pat_t *p, uint32_t r);

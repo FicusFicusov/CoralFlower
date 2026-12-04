@@ -7,7 +7,7 @@
  *   cc -std=gnu11 -O2 -w -Ifirmware/src -DST_OLD -o build/host/st_log_test tests/st_log_test.c tests/st_log_old.c \
  *      -DST_OLD_C='"../build/host/storage_v05.c"' && build/host/st_log_test
  * A NOR in RAM (a program only clears bits; one that would need a bit set back is counted as a fault). Three logged
- * objects (the settings, 256-byte entries; a sound's edits, 512; the patterns' sounds, 256) get a seeded run of saves
+ * objects (the settings, 256-byte entries; a sound's edits, 512; the patterns' sounds, 512) get a seeded run of saves
  * (small changes while it sounds, big ones, whole records, quiet-moment tidies, power-ons). After each save the
  * object loads as the model. Then, for every flash operation of every step, the step again from its start with the
  * power cut there (the operation torn: a part of a program's bytes, a part of an erase), a power-on (sometimes cut
@@ -99,7 +99,7 @@ static int fails, checks;
 /* ------------------------------------------------------------------ the objects --- */
 #define NOBJ 3
 static const uint32_t OBJ[NOBJ] = {OBJ_PROJECT0 + 3u, OBJ_CFEDIT0, OBJ_CFPSND};
-static const uint32_t LEN[NOBJ] = {200u, 480u, 100u};
+static const uint32_t LEN[NOBJ] = {200u, 480u, 252u};
 static uint8_t model[NOBJ][480];                 /* what each loads as */
 static uint8_t has[NOBJ];                        /* .. once saved */
 #define NHIST 4096
@@ -263,12 +263,66 @@ static void cut_case(const snap_t *before, const step_t *s, long k, long k2)
     CHECK(rc == 0 && loads_as(o, nx.rec), "cut at %ld: the next save fails (rc %d)", k, rc);
 }
 
+/* Real legacy 256-byte geometry: the newest whole record is at an odd
+ * entry, followed by a delta. A 512-byte-only scanner would miss both. */
+static void legacy_pattern_sounds(void)
+{
+    uint8_t old[204], latest[204], expanded[252], back[252];
+    static uint8_t image[NOR_SIZE];
+    st_hdr_t h;
+    uint32_t obj = OBJ_CFPSND, base = st_sector(obj, 0);
+    memset(nor, 255, sizeof nor);
+    memset(st_blank, 0, sizeof st_blank);
+    memset(old, 17, sizeof old); memcpy(latest, old, sizeof old); latest[13] = 42;
+    memset(&h, 255, sizeof h);
+    h.magic = ST_MAGIC; h.type = obj; h.slot = 0; h.seq = 10; h.len = sizeof old;
+    h.crc = st_crc32(old, sizeof old); h.hcrc = st_crc32(&h, sizeof h - 4);
+    memcpy(nor + base, &h, sizeof h); memcpy(nor + base + 256, old, sizeof old);
+    h.seq++; h.rsv[0] = 1; h.crc = st_crc32(latest, sizeof latest);
+    h.hcrc = st_crc32(&h, sizeof h - 4);
+    memcpy(nor + base + 512, &h, sizeof h); memcpy(nor + base + 544, latest, sizeof latest);
+    st_drec_t d = {0};
+    d.tag = ST_DTAG; d.idx = 128; d.cseq = 1; d.bseq = h.seq;
+    d.pay[0] = 31; d.pay[2] = 1; d.pay[3] = 99;
+    d.crc = st_crc32(&d, sizeof d - 4);
+    memcpy(nor + base + 768, &d, sizeof d); latest[31] = 99;
+    CHECK(st_load(obj, back, sizeof back) == sizeof latest && !memcmp(back, latest, sizeof latest),
+          "legacy odd whole entry plus delta loaded");
+    memset(expanded, 0, sizeof expanded); memcpy(expanded, latest, sizeof latest);
+    memcpy(image, nor, sizeof image);
+    nor_cut_at = 0x7fffffff; nor_ops = 0;
+    CHECK(st_save(obj, expanded, sizeof expanded) == 0, "expanded record migrated");
+    long ops = nor_ops;
+    nor_cut_at = 0;
+    CHECK(st_load(obj, back, sizeof back) == sizeof expanded && !memcmp(back, expanded, sizeof back),
+          "new geometry loads expanded record");
+    expanded[240] = 55;
+    CHECK(st_put(obj, expanded, sizeof expanded, ST_NOERASE) == 0 &&
+          st_load(obj, back, sizeof back) == sizeof expanded && !memcmp(back, expanded, sizeof back),
+          "I/J sound delta in new log survives reload");
+    expanded[240] = 0;
+    for (long cut = 1; cut <= ops; cut++) {
+        memcpy(nor, image, sizeof image); memset(st_blank, 0, sizeof st_blank);
+        nor_ops = 0; nor_cut_at = cut;
+        if (!setjmp(nor_jb)) st_save(obj, expanded, sizeof expanded);
+        nor_cut_at = 0;
+        int n = st_load(obj, back, sizeof back);
+        CHECK((n == sizeof latest && !memcmp(back, latest, sizeof latest)) ||
+              (n == sizeof expanded && !memcmp(back, expanded, sizeof expanded)),
+              "power cut %ld during migration preserves old or new record", cut);
+        CHECK(st_save(obj, expanded, sizeof expanded) == 0, "migration retries after cut %ld", cut);
+    }
+    nor_cut_at = nor_ops = 0;
+    printf("legacy pattern sounds: odd entry, delta and %ld migration power cuts checked\n", ops);
+}
+
 int main(int argc, char **argv)
 {
     static snap_t before, after;
     static step_t s;
     long nsteps = argc > 1 ? atol(argv[1]) : 1500, i, k, ops;
     uint32_t seed = argc > 2 ? (uint32_t)atol(argv[2]) : 12345u;
+    legacy_pattern_sounds();
     memset(nor, 0xFF, sizeof nor);
     rng = seed;
     boot();

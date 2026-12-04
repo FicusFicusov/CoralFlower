@@ -20,8 +20,9 @@
  * (fm6_bank.c; Felucca 1.0's and Melodee's older banks too, converted at the next boot), 9 the VA patch store
  * (va_store.c), 10, 11 the FM6 patch store (fm6_ustore.c, slots 1..16, 17..32). CoralFlower's own have ids of their
  * own, so a ChoralRoot record never lands in them: 30 the settings (cf_settings.c cf_rec_t, "CFS1"), 31 the loop
- * (cf_loop.c cfl_data_t, "CFL1": 0.4 has no looper, a loop restored becomes a pattern at the next power-on), 50..55 the sequencer's patterns and song (cf_sequi.c sq_store_t, "CFQ6", in its six
- * objects as flash keeps them; 0.3.1), 56..58 the chord, bass and LAYER sounds' unsaved edits (cf_settings.c
+ * (cf_loop.c cfl_data_t, "CFL1": 0.4 has no looper, a loop restored becomes a pattern at the next power-on),
+ * 50..55 and 68 the sequencer's patterns and song (cf_sequi.c sq_store_t, "CFQ6", seven chunks),
+ * 56..58 the chord, bass and LAYER sounds' unsaved edits (cf_settings.c
  * cfk_rec_t, "CFK1"; 0.4.2: older firmware does not list them, so their restore skips them), 59 the patterns' own
  * sounds (cf_settings.c cfps_rec_t, "CFR1"; 0.5), 60..67 the eight tweaked pattern sounds (cfk_rec_t; 0.5). ChoralRoot's 1 (its settings) and 40..49 (its loops) are refused (rc 1: the page
  * reports them skipped).
@@ -44,16 +45,17 @@ enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
 #define CFB_LOOP 31u                                 /* CoralFlower's loop */
-#define CFB_SEQ 50u                                  /* 50..55: the sequencer's six objects (OBJ_CFSEQ0..5) */
+#define CFB_SEQ 50u                                  /* 50..55: the first six sequencer objects */
+#define CFB_SEQ6 68u                                 /* seventh chunk; existing sound IDs stay unchanged */
 #define CFB_EDIT 56u                                 /* 56..58: the sounds' unsaved edits (OBJ_CFEDIT0..2) */
 #define CFB_PSND 59u                                 /* 59: the patterns' own sounds (OBJ_CFPSND, 0.5) */
 #define CFB_TWK 60u                                  /* 60..67: the tweaked pattern sounds (OBJ_CFTWK0..7, 0.5) */
 static const uint8_t CRB_IDS[] = {6, 7, 8, CRB_VA, CRB_FM6S, CRB_FM6S + 1u, CFB_SET, CFB_LOOP,
-                                  CFB_SEQ, CFB_SEQ + 1u, CFB_SEQ + 2u, CFB_SEQ + 3u, CFB_SEQ + 4u, CFB_SEQ + 5u,
+                                  CFB_SEQ, CFB_SEQ + 1u, CFB_SEQ + 2u, CFB_SEQ + 3u, CFB_SEQ + 4u, CFB_SEQ + 5u, CFB_SEQ6,
                                   CFB_EDIT, CFB_EDIT + 1u, CFB_EDIT + 2u, CFB_PSND,
                                   CFB_TWK, CFB_TWK + 1u, CFB_TWK + 2u, CFB_TWK + 3u, CFB_TWK + 4u, CFB_TWK + 5u,
                                   CFB_TWK + 6u, CFB_TWK + 7u};
-_Static_assert(SQ_NCHUNK == 6u, "backup: one id per sequencer object");
+_Static_assert(SQ_NCHUNK == 7u, "backup: one id per sequencer object");
 #define CRB_N ((uint32_t)sizeof CRB_IDS)
 /* an FM6 bank of earlier firmware, as fm6_bank.c fm6_bank_import takes it at boot: Felucca 1.0's (27 records, version
  * 1) or Melodee's before its version 2 (32 packed voices) */
@@ -158,14 +160,16 @@ static uint32_t crb_obj(uint32_t id)                 /* storage.c's object of an
         return CF_SET_OBJ;
     if (id == CFB_LOOP)
         return OBJ_CFLOOP;
-    if (id >= CFB_TWK)
+    if (id >= CFB_TWK && id < CFB_TWK + CFK_NSLOT)
         return (uint32_t)OBJ_CFTWK0 + id - CFB_TWK;
     if (id == CFB_PSND)
         return OBJ_CFPSND;
-    if (id >= CFB_EDIT)
+    if (id >= CFB_EDIT && id < CFB_EDIT + 3u)
         return (uint32_t)OBJ_CFEDIT0 + id - CFB_EDIT;
-    if (id >= CFB_SEQ)
-        return (uint32_t)OBJ_CFSEQ0 + id - CFB_SEQ;
+    if (id == CFB_SEQ6)
+        return OBJ_CFSEQ6;
+    if (id >= CFB_SEQ && id < CFB_SEQ + 6u)
+        return sq_chunk_obj(id - CFB_SEQ);
     return id == 8u ? (uint32_t)OBJ_FM6BANK : id == CRB_VA ? (uint32_t)OBJ_VASTORE
          : id >= CRB_FM6S ? (uint32_t)OBJ_FM6STORE0 + id - CRB_FM6S : (uint32_t)OBJ_UPRESET0 + id - 6u;
 }
@@ -279,11 +283,18 @@ static int crb_size_ok(uint32_t id, uint32_t len)   /* a begin's size for this i
     if (id >= CFB_EDIT && id < CFB_EDIT + 3u)
         return !len || len == sizeof(cfk_rec_t);
     if (id == CFB_PSND)
-        return !len || len == sizeof(cfps_rec_t);
+        return !len || len == sizeof(cfps_rec_t) || len == CFPS_OLD_SIZE;
     if (id >= CFB_TWK && id < CFB_TWK + CFK_NSLOT)
         return !len || len == sizeof(cfk_rec_t);
-    if (id >= CFB_SEQ && id < CFB_SEQ + SQ_NCHUNK)  /* (a later format reads this one's lengths in, as sq_load does) */
-        return !len || len == sq_chunk_len(id - CFB_SEQ);
+    if (id == CFB_SEQ6)
+        return !len || len == sq_chunk_len(6u);
+    if (id >= CFB_SEQ && id < CFB_SEQ + 6u) {
+        uint32_t k = id - CFB_SEQ;
+        uint32_t old6 = __builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * sizeof(sq_pat_t);
+        uint32_t old5 = __builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * SQ_PAT5;
+        return !len || len == sq_chunk_len(k) ||
+               (k == 5u && (len == old6 - k * SQ_CHUNK || len == old5 - k * SQ_CHUNK));
+    }
     return 0;
 }
 static int cfb_set_ok(const cf_rec_t *r, uint32_t len)   /* cf_settings_load's checks (len: the record as written,
@@ -325,7 +336,7 @@ static uint32_t crb_commit(void)
         dm_restore_lock = 1;                         /* (the drum machine keeps nothing over it till the restart) */
         return 0;                                    /* (the restart loads it, stopped, as at power-on) */
     }
-    if (id >= CFB_TWK) {                             /* a tweaked pattern sound: read in at the restart */
+    if (id >= CFB_TWK && id < CFB_TWK + CFK_NSLOT) {   /* a tweaked pattern sound: read in at the restart */
         const cfk_rec_t *r = (const cfk_rec_t *)raw;
         if (len && !(cfk_valid(r, r->part) && r->part < 3u && (!r->edited || (r->pat1 && r->pat1 <= SQ_NPAT))))
             return 2;
@@ -336,7 +347,7 @@ static uint32_t crb_commit(void)
         return 0;
     }
     if (id == CFB_PSND) {                            /* the patterns' own sounds: read in at the restart */
-        if (len && !cfps_valid((const cfps_rec_t *)raw))
+        if (len && !cfps_record_valid((const cfps_rec_t *)raw, len))
             return 2;
         if (st_save(OBJ_CFPSND, raw, len))
             return 4;
@@ -344,8 +355,8 @@ static uint32_t crb_commit(void)
         cf_message("Patterns restored: restart");
         return 0;
     }
-    if (id >= CFB_EDIT) {                            /* a part's unsaved edits: put back at the restart, if made on the
-                                                      * sound the part then has (cf_settings.c cfk_load) */
+    if (id >= CFB_EDIT && id < CFB_EDIT + 3u) {       /* a part's unsaved edits: put back at the restart, if made on
+                                                      * the sound the part then has (cf_settings.c cfk_load) */
         if (len && !cfk_valid((const cfk_rec_t *)raw, id - CFB_EDIT))
             return 2;
         if (st_save(crb_obj(id), raw, len))
@@ -354,12 +365,17 @@ static uint32_t crb_commit(void)
         cf_message("Sounds restored: restart");
         return 0;
     }
-    if (id >= CFB_SEQ) {                             /* a part of the sequencer's store: the first holds its head; the
-                                                      * whole is checked at the restart (sq_load: its FNV) */
+    if ((id >= CFB_SEQ && id < CFB_SEQ + 6u) || id == CFB_SEQ6) {
+        /* A store chunk: the first holds its head; sq_load checks the whole
+         * record at restart, including its length and FNV checksum. */
         uint32_t head[2];                            /* magic, size (read as bytes: the store outgrows cfb_raw) */
         memcpy(head, raw, sizeof head);
-        if (len && id == CFB_SEQ && (head[0] != SQ_MAGIC || head[1] != sizeof sq_st ||
-                                     raw[__builtin_offsetof(sq_store_t, song.n)] > SQ_SONG))
+        uint32_t old6 = __builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * sizeof(sq_pat_t);
+        uint32_t old5 = __builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * SQ_PAT5;
+        if (len && id == CFB_SEQ &&
+            (!((head[0] == SQ_MAGIC && (head[1] == sizeof sq_st || head[1] == old6)) ||
+               (head[0] == SQ_MAGIC5 && head[1] == old5)) ||
+             raw[__builtin_offsetof(sq_store_t, song.n)] > SQ_SONG))
             return 2;
         if (st_save(crb_obj(id), raw, len))
             return 4;

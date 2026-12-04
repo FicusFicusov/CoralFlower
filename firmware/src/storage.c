@@ -49,6 +49,7 @@ enum { OBJ_SETTINGS, OBJ_PROJECT0, OBJ_UPRESET0 = OBJ_PROJECT0 + 4, OBJ_FM6BANK 
        OBJ_CFTWK0,                             /* .. eight tweaked pattern sounds (0.5, cf_settings.c): 0xCC000 .. 0xDBFFF */
        OBJ_CFTWK7 = OBJ_CFTWK0 + 7,
        OBJ_CFBLE,                             /* device-local radio identity/bonds, A0000/A1000; no musical backup */
+       OBJ_CFSEQ6,                            /* seventh chunk: A2000/A3000, existing IDs stay fixed */
 #endif
        OBJ_COUNT
 #endif
@@ -109,6 +110,8 @@ static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset of copy 
 #if defined(CF_LOOP_STORE) && !FELUCCA_CZ
     if (obj == OBJ_CFBLE)
         return 0xA0000u + copy * ST_SECTOR;   /* SAMPLE and CZ are disabled in CoralFlower */
+    if (obj == OBJ_CFSEQ6)
+        return 0xA2000u + copy * ST_SECTOR;
     if (obj == OBJ_CFLOOP)
         return 0xB6000u + copy * ST_SECTOR;
     if (obj >= OBJ_CFSEQ0 && obj <= OBJ_CFSEQ5)
@@ -125,7 +128,12 @@ static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset of copy 
     return 0x97000u + (obj - OBJ_PROJECT0) * 2u * ST_SECTOR + copy * ST_SECTOR;
 }
 
+/* Main-loop scratch only; no audio interrupt or core 1 reader. */
+#if defined(CF_LOOP_STORE) && !defined(__APPLE__)
+static uint8_t st_buf[ST_PAYLOAD_MAX] __attribute__((section(".pool"), aligned(4)));
+#else
 static uint8_t st_buf[ST_PAYLOAD_MAX] __attribute__((aligned(4)));
+#endif
 
 /* Some objects keep a log (CoralFlower: its settings, ST_LOG_OBJ, the sounds' unsaved edits, OBJ_CFEDIT0..2, and the
  * patterns' own sounds, OBJ_CFPSND; written half a second after a change while the audio plays). Entries of S bytes
@@ -151,15 +159,36 @@ static uint8_t st_buf[ST_PAYLOAD_MAX] __attribute__((aligned(4)));
 static uint8_t st_loop_log;
 #define ST_LOGGED(obj) ((obj) == (uint32_t)(ST_LOG_OBJ) || ((obj) >= OBJ_CFEDIT0 && (obj) <= OBJ_CFTWK7) || \
                         ((obj) == OBJ_CFLOOP && st_loop_log))
-#define ST_LSZ(obj) ((obj) == (uint32_t)(ST_LOG_OBJ) || (obj) == OBJ_CFPSND || (obj) == OBJ_CFLOOP ? 256u : 512u)
+#define ST_LSZ(obj) ((obj) == (uint32_t)(ST_LOG_OBJ) || (obj) == OBJ_CFLOOP ? 256u : 512u)
 #else
 #define ST_LOGGED(obj) 0
 #define ST_LSZ(obj) 256u
 #endif
+/* Read old 256-byte pattern-sound logs before migrating to 512-byte entries.
+ * The selected copy owns this main-loop-only geometry until the next lookup.
+ * New entry-zero headers mark their stride, even for an empty restored object. */
+#ifdef ST_LOG_OBJ
+static uint8_t st_cfps_legacy;
+#define ST_RLSZ(obj) ((obj) == OBJ_CFPSND && st_cfps_legacy ? 256u : ST_LSZ(obj))
+static uint32_t st_write_how(uint32_t obj, uint32_t how)
+{
+    if (obj == OBJ_CFPSND && st_cfps_legacy) {
+        st_cfps_legacy = 0;
+        how |= 2u;                              /* ST_ROLL: new geometry starts in the other copy */
+    }
+    return how;
+}
+#define ST_STRIDE_MARK(obj) ((obj) == OBJ_CFPSND ? 512u : 0xFFFFFFFFu)
+#else
+#define ST_RLSZ(obj) ST_LSZ(obj)
+#define st_write_how(obj, how) (how)
+#define ST_STRIDE_MARK(obj) 0xFFFFFFFFu
+#endif
 #define ST_LOG_MAX (256u - (uint32_t)sizeof(st_hdr_t))          /* the settings' entry */
 #define ST_LMAX(obj) (ST_LSZ(obj) - (uint32_t)sizeof(st_hdr_t))  /* an entry's payload, at most */
-static uint32_t st_ln(uint32_t obj) { return (ST_SECTOR - 256u) / ST_LSZ(obj); }   /* entries a copy */
-static uint32_t st_entry(uint32_t obj, uint32_t e) { return e ? 256u + e * ST_LSZ(obj) : 0u; }   /* an entry's header .. */
+static uint32_t st_ln(uint32_t obj) { return (ST_SECTOR - 256u) / ST_RLSZ(obj); }   /* entries a copy */
+static uint32_t st_write_entry(uint32_t obj, uint32_t e) { return e ? 256u + e * ST_LSZ(obj) : 0u; }
+static uint32_t st_entry(uint32_t obj, uint32_t e) { return e ? 256u + e * ST_RLSZ(obj) : 0u; }   /* an entry's header .. */
 static uint32_t st_data(uint32_t obj, uint32_t e)                                                 /* .. its payload */
 {
     return e ? st_entry(obj, e) + (uint32_t)sizeof(st_hdr_t) : ST_PAYLOAD_OFF;
@@ -201,7 +230,7 @@ static int st_head(uint32_t obj, uint32_t copy, uint32_t e, st_hdr_t *h)   /* co
         return -1;
     if (st_read(st_sector(obj, copy) + st_entry(obj, e), h, sizeof *h))
         return -1;
-    if (h->magic != ST_MAGIC || h->type != obj || h->slot != copy || h->len > (e ? ST_LMAX(obj) : ST_PAYLOAD_MAX) ||
+    if (h->magic != ST_MAGIC || h->type != obj || h->slot != copy || h->len > (e ? ST_RLSZ(obj) - (uint32_t)sizeof(st_hdr_t) : ST_PAYLOAD_MAX) ||
         (e && h->rsv[0] != e) || h->hcrc != st_crc32(h, sizeof *h - 4u))
         return -1;
     return 0;
@@ -286,6 +315,10 @@ static int st_newest(uint32_t obj, uint32_t copy, st_hdr_t *h)
 {
     uint32_t e;
     st_hdr_t x;
+#ifdef ST_LOG_OBJ
+    if (obj == OBJ_CFPSND)
+        st_cfps_legacy = h->rsv[1] != 512u && h->len <= 224u;
+#endif
     for (e = ST_LOGGED(obj) ? st_ln(obj) - 1u : 0u; e; e--)
         if (st_head(obj, copy, e, &x) == 0 && x.seq - h->seq - 1u < 0x80000000u && st_body(obj, copy, e, &x) == 0)
             break;
@@ -452,6 +485,7 @@ static int st_put(uint32_t obj, const void *src, uint32_t len, uint32_t how)
     if (ST_BLOCKED() || obj >= OBJ_COUNT || len > ST_PAYLOAD_MAX)
         return -1;
     cur = st_current(obj, &h);
+    how = st_write_how(obj, how);
 #ifdef ST_LOG_OBJ
     if (ST_LOGGED(obj) && cur >= 0 && !(how & (ST_ROLL | ST_WHOLE)) && len == h.len &&
         (rc = st_dput(obj, cur, &h, (const uint8_t *)src, len, how)) != 1)
@@ -491,7 +525,7 @@ static int st_put(uint32_t obj, const void *src, uint32_t len, uint32_t how)
     h.len = len;
     h.crc = st_crc32(st_buf, len);
     h.rsv[0] = e ? e : 0xFFFFFFFFu;
-    h.rsv[1] = 0xFFFFFFFFu;
+    h.rsv[1] = ST_STRIDE_MARK(obj);
     h.hcrc = st_crc32(&h, sizeof h - 4u);
     if (how & ST_NOERASE)
         ST_PROG_SYNC();

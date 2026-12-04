@@ -6,7 +6,7 @@
  *   cc -std=gnu11 -O1 -w -Ibuild/gen -Ifirmware/src -Itests -o build/host/cf_backup_test tests/cf_backup_test.c -lm
  *   (not on macOS: add -Itools/emu/web/compat, its <os/lock.h>; the check workflow does)
  *   ./build/host/cf_backup_test
- * Checks: INFO (the version, the tags); LIST of the 26 objects; a sound, the settings (the newest in their log), the bass sound's
+ * Checks: INFO (the version, the tags); LIST of the 27 objects; a sound, the settings (the newest in their log), the bass sound's
  * unsaved edits (put back at the restart), a loop and sequencer patterns
  * (a change not yet saved: LIST writes it) saved, then backed up whole (GET in 256-byte pieces, every CRC as LIST
  * says); the flash erased and everything restored (PUT): LIST and the bytes identical, the sound back in its list, the
@@ -208,7 +208,7 @@ int main(void)
     CHECK(a && a[1] == 5, "GET before LIST: 5");
 
     /* ---- a fresh device: the 8 objects, nothing stored but what the boot wrote ---- */
-    CHECK(t_list() == 0 && nman == 26, "LIST on a fresh flash: 26 objects (%u)", nman);
+    CHECK(t_list() == 0 && nman == 27, "LIST on a fresh flash: 27 objects (%u)", nman);
     CHECK(t_find(50) && !t_find(50)->size && t_find(55) && !t_find(55)->size, "LIST: no patterns stored yet");
 
     /* ---- content: a user sound, the settings, a loop ---- */
@@ -231,17 +231,24 @@ int main(void)
     cf_edited(CF_PART_BASS);
     make_loop(40, 1);
     sq_st.song.n = 3;                                /* patterns and a song, not saved yet (LIST writes them) */
-    sq_st.song.pat[0] = 2, sq_st.song.pat[1] = 7, sq_st.song.pat[2] = 2;
+    sq_st.song.pat[0] = 2, sq_st.song.pat[1] = 8, sq_st.song.pat[2] = 9;
     sq_st.pat[2].hit[0][1] = 0x1111u;
-    sq_st.pat[7].dlev[3] = 42;                       /* (in the last object) */
+    sq_st.pat[7].dlev[3] = 42;
+    sq_fresh(&sq_st.pat[8], 4);
+    sq_fresh(&sq_st.pat[9], 4);
+    sq_st.pat[8].hit[2][1] = 0x1234;
+    sq_st.pat[9].hit[4][2] = 0x5678;
+    sq_st.pat[9].dlev[10] = 37;                      /* the seventh chunk */
+    cfps.r[8][0].own = cfps.r[9][2].own = 1;
+    cfps.r[8][0].kind = cfps.r[9][2].kind = PK_INIT;
     sq_dirty = 1;
     CHECK(t_list() == 0, "LIST");
     for (i = 0, k = 0; i < nman; i++) k += man[i].size != 0;
     CHECK(t_find(6)->size && t_find(30)->size && t_find(31)->size, "LIST: the bank, the settings and the loop hold data");
     CHECK(t_find(57)->size == sizeof(cfk_rec_t) && t_find(56)->size == 0 && t_find(58)->size == 0,
           "LIST wrote the bass sound's edit (57: %u B), the chord and the LAYER have none", t_find(57)->size);
-    CHECK(!sq_dirty && t_find(50)->size == SQ_CHUNK && t_find(55)->size == sq_chunk_len(5) && sq_chunk_len(5),
-          "LIST wrote the sequencer's change: its six objects hold the store (%u .. %u B)", t_find(50)->size, t_find(55)->size);
+    CHECK(!sq_dirty && t_find(50)->size == SQ_CHUNK && t_find(55)->size == sq_chunk_len(5) && t_find(68)->size == sq_chunk_len(6),
+          "LIST wrote the sequencer's seven objects (%u .. %u B)", t_find(50)->size, t_find(68)->size);
     for (i = 0; i < nman; i++)
         CHECK(t_get_all(&man[i]) == 0, "GET of object %u (%u B): every byte, the CRC as LIST says", man[i].id, man[i].size);
     memcpy(ref, man, sizeof man);
@@ -298,8 +305,13 @@ int main(void)
     }
     memset(&sq_st, 0, sizeof sq_st);                 /* the restart: the sequencer read in from flash */
     sq_load();
-    CHECK(sq_st.magic == SQ_MAGIC && sq_st.song.n == 3 && sq_st.song.pat[1] == 7 && sq_st.pat[2].hit[0][1] == 0x1111u &&
+    CHECK(sq_st.magic == SQ_MAGIC && sq_st.song.n == 3 && sq_st.song.pat[1] == 8 && sq_st.song.pat[2] == 9 && sq_st.pat[2].hit[0][1] == 0x1111u &&
           sq_st.pat[7].dlev[3] == 42 && sq_st.pat[0].dlev[0] == 0, "the restored patterns and song read in whole (sq_load's checks)");
+
+    CHECK(sq_st.pat[8].hit[2][1] == 0x1234 && sq_st.pat[9].hit[4][2] == 0x5678 &&
+          sq_st.pat[9].dlev[10] == 37, "I/J survive save, backup, restore and power-on load");
+    cfps_load();
+    CHECK(cfps.r[8][0].own && cfps.r[9][2].own, "I/J own sounds survive backup and restart");
 
     /* ---- refusals: nothing written ---- */
     {
@@ -322,7 +334,7 @@ int main(void)
         CHECK(t_put(50, q->bytes, q->size, st_crc32(q->bytes, q->size)) == 2, "a sequencer head of another magic: 2");
         q->bytes[0] ^= 0x55;
         CHECK(t_put(51, q->bytes, 1000, st_crc32(q->bytes, 1000)) == 1, "a sequencer part of another length: 1");
-        CHECK(t_put(68, q->bytes, 16, st_crc32(q->bytes, 16)) == 1, "an id past the tweaked pattern sounds (68): 1");
+        CHECK(t_put(69, q->bytes, 16, st_crc32(q->bytes, 16)) == 1, "an unknown id (69): 1");
         CHECK(t_list() == 0 && t_find(50)->crc == crc_before, "nothing written by the refused sequencer PUTs");
     }
     {
@@ -453,6 +465,87 @@ int main(void)
         s.in_ch = CF_INCH_ALL + 17u;
         cfs_sanitize(&s);
         CHECK(s.in_ch == CF_INCH_ALL, "IN CH past 16: All (%u)", s.in_ch);
+    }
+
+    /* ---- legacy backup over a populated ten-pattern device ---- */
+    {
+        static uint8_t old[__builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * sizeof(sq_pat_t)];
+        static sq_pat_t oldpat[SQ_OLD_NPAT];
+        sq_store_t *head = &sq_st;
+        uint32_t len = sizeof old;
+        sq_st.song.n = 2;
+        sq_st.song.pat[0] = 2;
+        sq_st.song.pat[1] = 7;
+        memcpy(oldpat, sq_st.pat, sizeof oldpat);
+        head->magic = SQ_MAGIC;
+        head->size = len;
+        head->check = cfs_fnv(&head->song, len - __builtin_offsetof(sq_store_t, song));
+        memcpy(old, head, len);
+        CHECK(t_find(68)->size > 0, "legacy restore starts with a populated seventh object");
+        for (i = 0; i < 6; i++) {
+            uint32_t off = i * SQ_CHUNK, part = len - off < SQ_CHUNK ? len - off : SQ_CHUNK;
+            CHECK(t_put((uint8_t)(CFB_SEQ + i), old + off, part, st_crc32(old + off, part)) == 0,
+                  "old eight-pattern backup chunk %u accepted", i);
+        }
+        memset(&sq_st, 0xA5, sizeof sq_st);
+        sq_load();
+        CHECK(!memcmp(sq_st.pat, oldpat, sizeof oldpat), "old A..H restored byte for byte");
+        static sq_pat_t empty;
+        CHECK(!memcmp(&sq_st.pat[8], &empty, sizeof empty) && !memcmp(&sq_st.pat[9], &empty, sizeof empty),
+              "old backup empties I/J despite stale seventh object and populated RAM");
+        CHECK(sq_st.song.n == 2 && sq_st.song.pat[1] == 7, "old song kept");
+        sq_save_write();
+        memset(&sq_st, 0xA5, sizeof sq_st);
+        sq_load();
+        CHECK(!memcmp(sq_st.pat, oldpat, sizeof oldpat) && !sq_st.pat[8].bars && !sq_st.pat[9].bars,
+              "migrated eight-pattern backup survives subsequent save and boot");
+
+        /* CFQ5 was eight patterns of 2524 bytes: omit dlev and checksum it. */
+        len = __builtin_offsetof(sq_store_t, pat) + SQ_OLD_NPAT * SQ_PAT5;
+        for (i = 0; i < SQ_OLD_NPAT; i++)
+            memcpy(old + __builtin_offsetof(sq_store_t, pat) + i * SQ_PAT5, &oldpat[i], SQ_PAT5);
+        uint32_t magic = SQ_MAGIC5;
+        memcpy(old, &magic, 4); memcpy(old + 4, &len, 4);
+        uint32_t check = cfs_fnv(old + __builtin_offsetof(sq_store_t, song), len - __builtin_offsetof(sq_store_t, song));
+        memcpy(old + 8, &check, 4);
+        for (i = 0; i < 6; i++) {
+            uint32_t off = i * SQ_CHUNK, part = len - off < SQ_CHUNK ? len - off : SQ_CHUNK;
+            CHECK(t_put((uint8_t)(CFB_SEQ + i), old + off, part, st_crc32(old + off, part)) == 0,
+                  "CFQ5 backup chunk %u accepted", i);
+        }
+        sq_load();
+        for (i = 0; i < SQ_OLD_NPAT; i++) {
+            CHECK(!memcmp(&sq_st.pat[i], &oldpat[i], SQ_PAT5), "CFQ5 pattern %u preserved", i);
+            for (k = 0; k < SQ_NLANE; k++)
+                CHECK(sq_st.pat[i].dlev[k] == 100, "CFQ5 default drum level %u/%u", i, k);
+        }
+        CHECK(!sq_st.pat[8].bars && !sq_st.pat[9].bars, "CFQ5 leaves I/J empty");
+    }
+    {
+        struct {
+            uint32_t magic;
+            uint8_t npat, ntrk, rsv[2];
+            cf_sref_t r[SQ_OLD_NPAT][3];
+            uint32_t check;
+        } old = {0};
+        old.magic = CFPS_MAGIC; old.npat = SQ_OLD_NPAT; old.ntrk = 3;
+        old.r[7][1].own = 1; old.r[7][1].kind = PK_INIT;
+        old.check = cfs_fnv(&old, sizeof old - 4);
+        CHECK(sizeof old == CFPS_OLD_SIZE, "legacy sound-reference layout is 204 bytes");
+        CHECK(t_put(CFB_PSND, (const uint8_t *)&old, sizeof old, st_crc32(&old, sizeof old)) == 0,
+              "old sound references accepted by backup restore");
+        memset(&cfps, 0xA5, sizeof cfps);
+        cfps_load();
+        CHECK(!memcmp(cfps.r, old.r, sizeof old.r), "old sound references preserved byte for byte");
+        cf_sref_t empty[2][3] = {0};
+        CHECK(!memcmp(&cfps.r[8], empty, sizeof empty), "I/J sound references empty after old backup");
+        CHECK(cfps_saved != cfps_seen, "legacy sound references scheduled for migration save");
+        cfps_flush(); cfps_load();
+        CHECK(cfps.r[7][1].own && !cfps.r[8][0].own && !cfps.r[9][2].own && cfps_valid(&cfps),
+              "migrated sound references survive next save and boot");
+        old.check ^= 1;
+        CHECK(t_put(CFB_PSND, (const uint8_t *)&old, sizeof old, st_crc32(&old, sizeof old)) == 2,
+              "old sound references with bad inner checksum refused");
     }
 
     /* ---- RESTART ---- */
