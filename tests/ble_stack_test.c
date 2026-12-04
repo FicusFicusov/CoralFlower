@@ -347,6 +347,8 @@ static const uint8_t *c_frame(uint16_t cid, int *n)
             uint8_t *f = C.fr[i % C_FRAMES];
             if (!C.fr_used[i % C_FRAMES] && (f[2] | f[3] << 8) == cid) {
                 C.fr_used[i % C_FRAMES] = 1;
+                /* This central's server ignores GAP name requests; they are not responses to its client. */
+                if (cid == 4 && f[4] == 0x08) continue;
                 *n = C.fr_len[i % C_FRAMES] - 4;
                 return f + 4;
             }
@@ -1019,6 +1021,8 @@ static void test_encryption(void)
     const uint8_t *r;
     int i, n;
     check("reconnect", connect(24, 300));
+    /* Isolate the Core sample's exact CCM packet counters; peer-name traffic is tested separately below. */
+    bpeer.name_state = 2;
     c_events(2);
     hexs("4C68384139F574D836BCF34E9DFB01BF", ltk_be, 16);
     for (i = 0; i < 16; i++)
@@ -1343,6 +1347,126 @@ static void test_scan(void)
 }
 #endif
 
+/* WHO/handover: real L2CAP and LL frames through the fake central, not UI model state. */
+static void who_connect(void)
+{
+    if (ble_connected()) { ble_ll_disconnect(BLE_ERR_REMOTE_USER); c_events(2); }
+    ble_enable(1);
+    check("WHO: connection established", connect(24, 300));
+}
+static int who_requests(void)
+{
+    static const uint8_t request[] = {0x08, 1, 0, 0xFF, 0xFF, 0, 0x2A};
+    int i, count = 0;
+    for (i = 0; i < C.fr_n && i < C_FRAMES; i++)
+        if (C.fr_len[i] == 11 && C.fr[i][2] == 4 && !memcmp(C.fr[i] + 4, request, sizeof request)) count++;
+    return count;
+}
+static void who_reply(const uint8_t *name, unsigned len)
+{
+    uint8_t response[100] = {0x09, 0, 3, 0};
+    response[1] = (uint8_t)(len + 2u);
+    memcpy(response + 4, name, len);
+    c_l2cap(4, response, (int)(len + 4u));
+    c_events(2);
+}
+static void test_who(void)
+{
+    char name[32];
+    const uint8_t *r;
+    int n;
+    who_connect();
+    c_events(10);
+    check("WHO: unencrypted central gets one GAP read after connection", who_requests() == 1);
+    /* MIDI must pass while this central never replies to our read. */
+    r = c_att((const uint8_t[]){0x12, 15, 0, 1, 0}, 5, &n);
+    check("WHO: MIDI subscribed while name is pending", r && r[0] == 0x13 && bpeer.name_state == 1);
+    app_out(0x643C9009u, 1000);
+    c_event(); r = c_frame(4, &n);
+    check("WHO: MIDI notification while name is pending", r && r[0] == 0x1B && out_r == out_w && bpeer.name_state == 1);
+    who_reply((const uint8_t *)"MacBook Pro", 11);
+    check("WHO: parsed central name", ble_peer_name(name, sizeof name) && !strcmp(name, "MacBook Pro"));
+    c_events(10);
+    check("WHO: no second read after response", who_requests() == 1);
+    check("WHO: response is never answered by server", c_frame(4, &n) == 0);
+    who_connect(); check("WHO: name cleared on disconnect", !ble_peer_name(name, sizeof name));
+    c_events(10);
+    who_reply((const uint8_t *)"12345678901234567890123456789", 29);
+    check("WHO: long name cut to 20 bytes", ble_peer_name(name, sizeof name) && !strcmp(name, "12345678901234567890"));
+    who_connect(); c_events(10);
+    who_reply((const uint8_t *)"Mac\xE2\x80\x99s\x01\xFF\xC3\xA9", 11);
+    check("WHO: curly apostrophe and odd bytes printable", ble_peer_name(name, sizeof name) && !strcmp(name, "Mac's???"));
+    who_connect(); c_events(10);
+    who_reply((const uint8_t *)"1234567890123456789\xE2\x80\x99", 22);
+    check("WHO: cut respects UTF-8 character boundary", ble_peer_name(name, sizeof name) && !strcmp(name, "1234567890123456789"));
+    who_connect(); c_events(10);
+    c_l2cap(4, (const uint8_t[]){0x01, 0x08, 1, 0, 0x0A}, 5); c_events(2);
+    check("WHO: ATT error means no name, no server response", !ble_peer_name(name, sizeof name) && c_frame(4, &n) == 0);
+    c_events(80); check("WHO: error never retried", who_requests() == 1);
+    who_connect(); c_events(10); c_events(67);
+    who_reply((const uint8_t *)"Too late", 8);
+    check("WHO: two second deadline rejects late name, no retry", !ble_peer_name(name, sizeof name) && who_requests() == 1);
+    who_connect(); c_events(10);
+    c_l2cap(4, (const uint8_t[]){0x09, 0, 0, 0}, 4); c_events(2);
+    check("WHO: malformed response safely ignored", !ble_peer_name(name, sizeof name) && c_frame(4, &n) == 0);
+    /* Unpaired old peer: the CONNECT_IND address itself suffices. */
+    ble_peer_release(); ble_ll_disconnect(BLE_ERR_REMOTE_USER); c_events(2);
+    check("WHO: handover starts at 30 seconds and advertises", ble_peer_free_seconds() == 30 && hw.adv_on);
+    check("WHO: unpaired old address reaches link", connect(24, 300)); c_events(2);
+    check("WHO: unpaired old address terminated immediately", !ble_connected() && hw.adv_on && c_ctrl_last(LL_TERMINATE_IND));
+    {
+        uint8_t pdu[36];
+        connect_ind(pdu, 0x50654A6B, 2, 3, 24, 0, 300, ALL, 7); pdu[2]++;
+        c_reset(); C.interval = 24;
+        check("WHO: another unpaired address accepted", ble_ll_hw_connect_ind(pdu, 36) && !ble_peer_free_seconds());
+    }
+    ble_peer_release(); ble_ll_disconnect(BLE_ERR_REMOTE_USER); c_events(2);
+    now_us = bpeer.free_us + 25000000u;
+    check("WHO: countdown at five seconds", ble_peer_free_seconds() == 5);
+    now_us = bpeer.free_us + 29999999u;
+    check("WHO: window still active just before 30 seconds", ble_peer_free_seconds() == 1);
+    now_us++;
+    check("WHO: window expires exactly at 30 seconds", !ble_peer_free_seconds() && hw.adv_on);
+    who_connect(); check("WHO: old address allowed after expiry", ble_connected() && !bpeer.rejected);
+    ble_ll_disconnect(BLE_ERR_REMOTE_USER); c_events(2);
+#if BLE_SMP_LEGACY
+    {
+        uint8_t key1[16], key2[16], id1[10], id2[10], enc[23] = {LL_ENC_REQ};
+        /* Each is derived from the same persisted secret, just like Mac + iPhone. */
+        ble_host_new_key(16, id1, key1);
+        hw.rnd[0]++; ble_host_new_key(16, id2, key2);
+        who_connect(); c_events(2);
+        check("WHO: no read before initial encryption", !who_requests());
+        check("WHO: bonded encrypted connection", c_start_enc(key1, id1 + 2, ble_rd16(id1)));
+        c_events(2);
+        check("WHO: exactly one read after encryption", who_requests() == 1);
+        who_reply((const uint8_t *)"MacBook Pro", 11);
+        check("WHO: encrypted name response parsed", ble_peer_name(name, sizeof name) && !strcmp(name, "MacBook Pro"));
+        ble_peer_release(); ble_ll_disconnect(BLE_ERR_REMOTE_USER); c_events(2);
+        check("WHO: bonded handover advertises", hw.adv_on && ble_peer_free_seconds() == 30);
+        /* Same bond, changed private address: reject before ENC_RSP/key setup. */
+        {
+            uint8_t pdu[36];
+            connect_ind(pdu, 0x50654A6B, 2, 3, 24, 0, 300, ALL, 7); pdu[2] += 4;
+            c_reset(); C.interval = 24;
+            check("WHO: changed address waits for bond identity", ble_ll_hw_connect_ind(pdu, 36) && ble_peer_free_seconds());
+        }
+        memcpy(enc + 1, id1 + 2, 8); memcpy(enc + 9, id1, 2);
+        c_ctrl(enc, sizeof enc); c_events(2);
+        check("WHO: same EDIV/Rand terminates, no ENC_RSP", !ble_connected() && hw.adv_on &&
+              c_ctrl_last(LL_TERMINATE_IND) && !c_ctrl_last(LL_ENC_RSP) && ble_peer_free_seconds());
+        who_connect();
+        check("WHO: different bond accepted and handover ends", c_start_enc(key2, id2 + 2, ble_rd16(id2)) &&
+              !ble_peer_free_seconds() && ble_connected());
+        ble_peer_release(); ble_ll_disconnect(BLE_ERR_REMOTE_USER); c_events(2);
+        now_us = bpeer.free_us + 30000000u;
+        who_connect();
+        check("WHO: same bond accepted after 30 seconds", c_start_enc(key2, id2 + 2, ble_rd16(id2)) && !ble_peer_free_seconds());
+        ble_ll_disconnect(BLE_ERR_REMOTE_USER); c_events(2);
+    }
+#endif
+}
+
 int main(void)
 {
     test_advertising();
@@ -1362,6 +1486,7 @@ int main(void)
 #if BLE_CENTRAL
     test_scan();
 #endif
+    test_who();
     printf("%s\n", fails ? "BLE stack: FAILED" : "BLE stack: all passed");
     return fails != 0;
 }

@@ -311,6 +311,7 @@ static int cf_ble_set(uint32_t mode)
     if (cfbl_rec.mode != mode) { cfbl_rec.mode = (uint8_t)mode; cfbl_changed(); }
     if (cfbl.mode == mode) return 1;
     cfbl_lock();
+    ble_peer_free_cancel();
     cfbl.mode = (uint8_t)mode;
     cfbl.last_error = 0;
     cfbl_loss();
@@ -322,6 +323,22 @@ static int cf_ble_set(uint32_t mode)
 }
 static uint32_t cf_ble_mode(void) { return cfbl.mode; }
 static int cf_ble_ready(void) { return cfbl.ready; }
+static uint32_t cf_ble_free_seconds(void)
+{
+    uint32_t seconds = 0;
+    if (cfbl.started && cfbl.mode == CF_BLE_VISIBLE) {
+        cfbl_lock(); seconds = ble_peer_free_seconds(); cfbl_unlock();
+    }
+    return seconds;
+}
+static int cf_ble_peer_connected(void)
+{ return cfbl.mode == CF_BLE_VISIBLE && cfbl.connected && !cfbl.closing && !cfbl.fault && !cf_ble_free_seconds(); }
+static int cf_ble_peer_name(char *out, uint32_t n)
+{
+    int known;
+    cfbl_lock(); known = ble_peer_name(out, n); cfbl_unlock();
+    return known;
+}
 static uint32_t cf_ble_events_in(void) { return cfbl.rx_n; }
 static uint32_t cf_ble_events_out(void) { return cfbl.tx_n; }
 static uint32_t cf_ble_passkey(void)
@@ -413,6 +430,7 @@ static void cf_ble_disconnect(void)
     if (!cfbl.started || cfbl.fault) return;
     cfbl_lock();
     cfbl.last_error = 0;
+    if (cfbl.mode == CF_BLE_VISIBLE) ble_peer_release();
     cfbl.closing = 1;
     cfbl_loss();
     /* Drop unsent data and terminate the old link. Poll restores only
@@ -424,6 +442,7 @@ static void cf_ble_disconnect(void)
 static void cf_ble_forget(void)
 {
     cfbl_lock();
+    ble_peer_free_cancel();
     cfbl.closing = 1;
     cfbl_loss();
     memset(cfbl_rec.bond, 0, sizeof cfbl_rec.bond);
@@ -455,7 +474,11 @@ static void cf_ble_poll(void)
     uint32_t i, gen;
     if (!cfbl.booted) return;
     if (cfbl.started && !cfbl.fault && (cfbl.mode || cfbl.closing)) {
-        if (cfbl.overflow) { cf_ble_disconnect(); cfbl.last_error = 1; }
+        if (cfbl.overflow) {
+            cf_ble_disconnect();
+            cfbl_lock(); ble_peer_free_cancel(); cfbl_unlock();
+            cfbl.last_error = 1;
+        }
         if (cfbl.closing) {
             cfbl_lock();
             if (ble_connected() && (uint32_t)(fm1_ms - cfbl.close_ms) >= 1000u)
@@ -575,6 +598,9 @@ static int cf_ble_connect(void) { return 0; }
 static void cf_ble_disconnect(void) {}
 static void cf_ble_forget(void) {}
 static int cf_ble_ready(void) { return 0; }
+static int cf_ble_peer_connected(void) { return 0; }
+static int cf_ble_peer_name(char *out, uint32_t n) { if (n) out[0] = 0; return 0; }
+static uint32_t cf_ble_free_seconds(void) { return 0; }
 static uint32_t cf_ble_events_in(void) { return 0; }
 static uint32_t cf_ble_events_out(void) { return 0; }
 static uint32_t cf_ble_passkey(void) { return CF_BLE_NO_PASSKEY; }

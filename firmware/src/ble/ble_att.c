@@ -365,6 +365,7 @@ BLE_API void ble_att_rx(const uint8_t *p, uint16_t n)
     if (ble_ll_central() && ble_gattc_rx(p, n))
         return;                                /* (a response to our client, a notification: ble_gattc.c) */
 #endif
+    if (ble_peer_name_rx(p, n)) return;
     switch (op) {
     case 0x02:                                 /* Exchange MTU */
         if (n != 3u)

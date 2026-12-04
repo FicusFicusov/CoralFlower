@@ -109,6 +109,7 @@ static struct {
 enum { CFBT_KEEP, CFBT_CONNECT, CFBT_SCAN, CFBT_UNLINK, CFBT_FORGET, CFBT_NACTION };
 static uint8_t cf_bt_action;
 static uint32_t cf_bt_hold;
+static uint8_t cf_bt_hold_peer;
 static const char *const CF_BT_ACTION[CFBT_NACTION] = {"Keep", "Connect", "Scan", "Unlink", "Forget"};
 /* The device runtime has no libc string comparisons. */
 static int cf_bt_status_is(const char *status, const char *text)
@@ -129,6 +130,7 @@ static int cf_bt_allowed(uint32_t a)
 static int cf_bt_can_run(void)
 {
     char status[40];
+    if (cf_ble_peer_connected()) return 1;
     if (cf_bt_action == CFBT_FORGET) return 1;
     if (!cf_ble_running() || !cf_bt_allowed(cf_bt_action) || cf_bt_action == CFBT_KEEP) return 0;
     if (cf_bt_action == CFBT_UNLINK) return 1;
@@ -137,14 +139,17 @@ static int cf_bt_can_run(void)
         cf_bt_status_is(status, "Disconnecting")) return 0;
     return cf_bt_action != CFBT_CONNECT || cf_ble_selected() < cf_ble_device_count();
 }
-static uint32_t cf_bt_hold_ms(void) { return cf_bt_action == CFBT_FORGET ? 2000u : 1000u; }
+static uint32_t cf_bt_hold_ms(void)
+{ return !cf_ble_peer_connected() && cf_bt_action == CFBT_FORGET ? 2000u : 1000u; }
 static void cf_bt_poll(void)
 {
     if (!cf_bt_hold) return;
     if (cu.scr != SCR_GLO || cu.page[SCR_GLO] != GLO_OTG ||
-        !((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u) || !cf_bt_can_run()) { cf_bt_hold = 0; return; }
+        !((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u) || !cf_bt_can_run() ||
+        cf_bt_hold_peer != !!cf_ble_peer_connected()) { cf_bt_hold = 0; return; }
     if (cu.now - cf_bt_hold < cf_bt_hold_ms()) return;
     cf_bt_hold = 0;
+    if (cf_bt_hold_peer) { cf_ble_disconnect(); return; }
     switch (cf_bt_action) {
     case CFBT_CONNECT: cf_message(cf_ble_connect() ? "Connecting..." : "Connection not ready"); break;
     case CFBT_SCAN: cf_ble_scan(); cf_message("Looking for MIDI keyboards"); break;
@@ -977,7 +982,10 @@ static void ui_button(uint32_t b)
     if (cfr.go)                                  /* (erasing: no button any more) */
         return;
     if (cu.scr == SCR_GLO && cu.page[SCR_GLO] == GLO_OTG && b == B_SAVE) {
-        if (cf_bt_can_run()) cf_bt_hold = cu.now ? cu.now : 1u;
+        if (cf_bt_can_run()) {
+            cf_bt_hold_peer = (uint8_t)!!cf_ble_peer_connected();
+            cf_bt_hold = cu.now ? cu.now : 1u;
+        }
         else cf_message(cf_bt_action == CFBT_KEEP ? "Turn [KNOB4] to choose" : "Follow the step on screen");
         return;
     }

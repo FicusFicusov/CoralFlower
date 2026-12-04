@@ -31,6 +31,137 @@ static struct {
     uint32_t ask_us;
 } bhs BLE_STATE_MEMORY;
 
+/* One peripheral client transaction, independent of the MIDI server. A bonded reconnect can use a new
+ * private address, so the handover stays open until its LL_ENC_REQ identifies the bond. No keys are copied. */
+static struct {
+    char name[21];
+    uint32_t name_us, free_us;
+    uint8_t name_state, enc_seen, bond, free, blocked_bond, rejected;
+    uint8_t rand[8], blocked_rand[8], blocked_addr[6], blocked_random;
+    uint16_t ediv, blocked_ediv;
+} bpeer BLE_STATE_MEMORY;
+
+BLE_API uint32_t ble_peer_free_seconds(void)
+{
+    uint32_t elapsed;
+    if (!bpeer.free) return 0;
+    elapsed = ble_hw_time_us() - bpeer.free_us;
+    if (elapsed >= 30000000u) { bpeer.free = 0; return 0; }
+    return (30000000u - elapsed + 999999u) / 1000000u;
+}
+BLE_API void ble_peer_free_cancel(void) { bpeer.free = 0; }
+BLE_API void ble_peer_release(void)
+{
+    uint8_t own[6];
+#if BLE_CENTRAL
+    if (ble_ll_central()) return;
+#endif
+    if (!ble_connected() || ble_peer_free_seconds()) return;
+    bpeer.blocked_random = (ble_ll_addrs(own, bpeer.blocked_addr) >> 1) & 1u;
+    bpeer.blocked_bond = bpeer.bond;
+    bpeer.blocked_ediv = bpeer.ediv;
+    ble_cpy(bpeer.blocked_rand, bpeer.rand, 8);
+    bpeer.free_us = ble_hw_time_us();
+    bpeer.free = 1;
+}
+BLE_API int ble_peer_name(char *out, uint32_t n)
+{
+    uint32_t i = 0;
+    if (!n) return 0;
+    while (i + 1u < n && bpeer.name[i]) { out[i] = bpeer.name[i]; i++; }
+    out[i] = 0;
+    return i != 0;
+}
+static void peer_connected(void)
+{
+    uint8_t own[6], peer[6], random;
+    bpeer.name[0] = 0;
+    bpeer.name_state = bpeer.enc_seen = bpeer.bond = bpeer.rejected = 0;
+    bpeer.name_us = ble_hw_time_us();
+#if BLE_CENTRAL
+    if (ble_ll_central()) { bpeer.name_state = 2; return; }
+#endif
+    if (!ble_peer_free_seconds() || bpeer.blocked_bond) return;
+    random = (ble_ll_addrs(own, peer) >> 1) & 1u;
+    if (random == bpeer.blocked_random && ble_eq(peer, bpeer.blocked_addr, 6)) {
+        bpeer.rejected = 1;
+        ble_ll_disconnect(BLE_ERR_REMOTE_USER);
+    } else bpeer.free = 0;
+}
+#if BLE_LL_ENC
+BLE_API int ble_peer_reject_key(const uint8_t rand[8], uint16_t ediv)
+{
+    bpeer.enc_seen = 1;
+    if (bpeer.rejected || (ble_peer_free_seconds() && bpeer.blocked_bond &&
+        ediv == bpeer.blocked_ediv && ble_eq(rand, bpeer.blocked_rand, 8))) {
+        bpeer.rejected = 1;
+        ble_ll_disconnect(BLE_ERR_REMOTE_USER);
+        return 1;
+    }
+    return 0;
+}
+static void peer_key(const uint8_t rand[8], uint16_t ediv)
+{
+#if BLE_CENTRAL
+    if (ble_ll_central()) return;
+#endif
+    ble_cpy(bpeer.rand, rand, 8);
+    bpeer.ediv = ediv;
+    bpeer.bond = 1;
+    bpeer.free = 0;
+}
+#endif
+/* Consume even late/unsolicited responses: they are never requests to our ATT server. Validate UTF-8
+ * before cutting at 20 source bytes; keep only printable ASCII in the display copy. */
+BLE_API int ble_peer_name_rx(const uint8_t *p, uint16_t n)
+{
+    uint32_t i, end, out = 0;
+    if (!n || (p[0] != 0x09 && p[0] != 0x01)) return 0;
+    if (bpeer.name_state != 1) return 1;
+    if (p[0] == 0x01 && (n != 5u || p[1] != 0x08)) return 1;
+    bpeer.name_state = 2;
+    if (ble_hw_time_us() - bpeer.name_us >= 2000000u || p[0] == 0x01 ||
+        n < 4u || p[1] < 3u || (n - 2u) % p[1] || !ble_rd16(p + 2)) return 1;
+    end = 2u + p[1];
+    for (i = 4; i < end && i - 4u < 20u;) {
+        uint32_t c = p[i], count = 1, j, cp = c;
+        if (c >= 0xC2u && c <= 0xF4u) {
+            count = c < 0xE0u ? 2u : c < 0xF0u ? 3u : 4u;
+            if (i + count > end || i - 4u + count > 20u) break;
+            cp = c & (0x7Fu >> count);
+            for (j = 1; j < count && (p[i + j] & 0xC0u) == 0x80u; j++)
+                cp = (cp << 6) | (p[i + j] & 0x3Fu);
+            if (j != count || (count == 2u && cp < 0x80u) || (count == 3u && cp < 0x800u) ||
+                (count == 4u && cp < 0x10000u) || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+                count = 1, cp = '?';
+        }
+        bpeer.name[out++] = (char)(cp >= 32u && cp <= 126u ? cp :
+            cp == 0x2018u || cp == 0x2019u ? '\'' : cp == 0x201Cu || cp == 0x201Du ? '"' : '?');
+        i += count;
+    }
+    bpeer.name[out] = 0;
+    return 1;
+}
+static void peer_event(void)
+{
+    static const uint8_t req[] = {0x08, 1, 0, 0xFF, 0xFF, 0, 0x2A};
+    uint32_t now = ble_hw_time_us();
+#if BLE_CENTRAL
+    if (ble_ll_central()) return;
+#endif
+    if (bpeer.rejected) return;
+    /* An unencrypted new MIDI client has proved usable. Bonded clients identify themselves in ENC_REQ. */
+    if (ble_peer_free_seconds() && !bpeer.enc_seen && ble_midi_ready()) bpeer.free = 0;
+    if (bpeer.name_state == 1 && now - bpeer.name_us >= 2000000u) bpeer.name_state = 2;
+    if (bpeer.name_state || (!ble_ll_encrypted() &&
+        (bpeer.enc_seen || now - bpeer.name_us < 250000u))) return;
+    /* MIDI is packed first, at event end; a name request only uses spare queue space. */
+    if (ble_ll_tx_room() >= BLE_ATT_RESERVE + sizeof req + 4u && ble_ll_send(L2CAP_CID_ATT, req, sizeof req)) {
+        bpeer.name_state = 1;
+        bpeer.name_us = now;
+    }
+}
+
 /* the advertised name and the GAP Device Name: BLE_DEVICE_NAME, then " XXXX" = the last four hex digits of the device
  * address (its two least significant octets, as an address is written: "Optimist A1B2" for ..:A1:B2; docs/
  * BLE-DEVICES-DESIGN.md §1) */
@@ -74,6 +205,7 @@ BLE_API void ble_init(const uint8_t addr[6], uint8_t addr_random)
     ad[3] = 17;                                /* complete list of 128-bit service UUIDs: BLE-MIDI */
     ad[4] = 0x07;
     ble_cpy(ad + 5, BLE_UUID_MIDI_SVC, 16);
+    ble_zero((uint8_t *)&bpeer, sizeof bpeer);
     gap_name(addr);
     n = bgap.n;
     sr[0] = (uint8_t)(n + 1u);
@@ -94,6 +226,7 @@ BLE_API void ble_host_connected(void)
     bhs.have = bhs.need = bhs.skip = 0;
     bhs.fast = bhs.slow = bhs.asked = 0;
     ble_att_reset();
+    peer_connected();
     ble_smp_connected();
 #if BLE_CENTRAL
     ble_central_connected();                   /* (as master: the GATT client, the bond's encryption) */
@@ -104,6 +237,9 @@ BLE_API void ble_host_connected(void)
 BLE_API void ble_host_disconnected(uint8_t reason)
 {
     (void)reason;
+    bpeer.name[0] = 0;
+    bpeer.name_state = 2;
+    bpeer.bond = 0;
     bhs.have = bhs.need = bhs.skip = 0;
     ble_att_reset();
     ble_smp_reset();
@@ -254,8 +390,10 @@ static void l2cap_frame(const uint8_t *f, uint16_t n)
         ble_att_rx(f + 4, (uint16_t)(n - 4u));
     else if (cid == L2CAP_CID_SIG)
         sig_rx(f + 4, (uint16_t)(n - 4u));
-    else if (cid == L2CAP_CID_SMP)
+    else if (cid == L2CAP_CID_SMP) {
+        if (n > 4u && f[4] == 0x01) bpeer.enc_seen = 1; /* pairing: wait for its encryption */
         ble_smp_rx(f + 4, (uint16_t)(n - 4u));
+    }
 }
 
 BLE_API void ble_host_rx(const uint8_t *p, uint8_t len, uint8_t start)
@@ -292,6 +430,7 @@ BLE_API void ble_host_event(void)
     ble_central_event();                       /* (as master: the GATT client's and SMP's timeouts) */
 #endif
     ble_att_event();
+    peer_event();
 }
 
 #if BLE_LL_ENC
@@ -355,6 +494,7 @@ BLE_API void ble_host_new_key(uint8_t size, uint8_t ediv_rand[10], uint8_t ltk[1
     ble_cpy(rand + 4, check, 4);
     bhs_key_from(rand, ble_rd16(ediv_rand), 0, ltk);
     ble_zero(ltk + size, 16u - size);
+    peer_key(rand, ble_rd16(ediv_rand));
 }
 #endif
 
@@ -362,13 +502,16 @@ BLE_API int ble_host_ltk(const uint8_t rand[8], uint16_t ediv, uint8_t ltk[16])
 {
 #if BLE_SMP_LEGACY
     uint8_t check[16];
-    if (ble_smp_stk(rand, ediv, ltk))           /* a pairing's short-term key first */
+    if (ble_smp_stk(rand, ediv, ltk)) {         /* STK is not the peer's enduring bond */
+        bpeer.free = 0;
         return 1;
+    }
     if (bhs_key.valid && rand[3] >= 7u && rand[3] <= 16u) {
         bhs_key_from(rand, ediv, 1, check);
         if (ble_eq(rand + 4, check, 4)) {
             bhs_key_from(rand, ediv, 0, ltk);
             ble_zero(ltk + rand[3], 16u - rand[3]);
+            peer_key(rand, ediv);
             return 1;
         }
     }
@@ -377,6 +520,7 @@ BLE_API int ble_host_ltk(const uint8_t rand[8], uint16_t ediv, uint8_t ltk[16])
         bhs_key_refused = 1;
         return 0;
     }
+    peer_key(rand, ediv);
     ble_cpy(ltk, bhs_key.ltk, 16);              /* (the one bond of a firmware before ble_host_new_key) */
     return 1;
 }

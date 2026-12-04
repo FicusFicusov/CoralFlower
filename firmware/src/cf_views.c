@@ -263,11 +263,36 @@ static void cv_link_peer(int x, int y, int keyboard, uint8_t ink, int lit)
     }
 }
 
+/* Phone/PC takes precedence over ACTION: SAVE always frees this connection. */
+static int cv_bt_peer_lines(char line[40], const char **hint)
+{
+    uint32_t seconds = cf_ble_free_seconds();
+    if (seconds) {
+        kfmt(line, 40, "free for ");
+        kint(line + str_len(line), (int)seconds, " s");
+        *hint = "connect your other device now";
+        return 1;
+    }
+    if (!cf_ble_peer_connected()) return 0;
+    kfmt(line, 40, "connected: ");
+    if (!cf_ble_peer_name(line + 11, 21)) {
+        kfmt(line, 40, "connected: phone or computer");
+    } else if (fb_text_w(&CF_FONT_UI, line, 1) > 200) {
+        uint32_t n = str_len(line);
+        do {
+            n--;
+            kfmt(line + n, 40 - n, "...");
+        } while (n > 11u && fb_text_w(&CF_FONT_UI, line, 1) > 200);
+    }
+    *hint = "hold [SAVE] to disconnect";
+    return 1;
+}
+
 static void view_usb(int x0)
 {
     int y = VIEW_Y, host = cf_usb_host_wanted() != 0u, usb = cf_usb_host_connected() != 0u;
     uint32_t mode = cf_ble_mode(), events[3] = {cf_usb_host_events(), cf_ble_events_in(), cf_ble_events_out()};
-    int bt = cf_ble_ready(), age[3], i;
+    int bt = cf_ble_ready() || cf_ble_peer_connected(), age[3], i;
     char line[40], status[40];
     const char *hint = 0, *chip_line = 0;
     uint8_t text_ink = FL_INK2;
@@ -318,7 +343,9 @@ static void view_usb(int x0)
     }
     cf_ble_status(status, sizeof status);
     uint32_t passkey = cf_ble_passkey();
-    if (cf_bt_action == CFBT_FORGET) {
+    if (cv_bt_peer_lines(line, &hint)) {
+        /* The name/countdown and its SAVE hint override the action chooser. */
+    } else if (cf_bt_action == CFBT_FORGET) {
         kfmt(line, sizeof line, "clears BLE pairing only");
         hint = "hold [SAVE] 2 seconds";
         text_ink = FL_C(FL_R_FIRE, 1);

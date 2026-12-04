@@ -18,6 +18,16 @@ static const uint8_t BLE_UUID_MIDI_SVC[16] = {0x00, 0xC7, 0xC4, 0x4E, 0xE3, 0x6C
 /* ble_host.c: the GAP Device Name (also the advertised name), set by ble_init -> its length */
 BLE_API uint8_t ble_gap_name(const uint8_t **p);
 
+/* Peripheral-only peer label and deliberate 30 s handover. Call app-facing functions with BLE IRQs held. */
+BLE_API int ble_peer_name(char *out, uint32_t n); /* printable ASCII, at most 20 source UTF-8 bytes */
+BLE_API void ble_peer_release(void);             /* remember current bond/address; caller disconnects */
+BLE_API void ble_peer_free_cancel(void);
+BLE_API uint32_t ble_peer_free_seconds(void);
+BLE_API int ble_peer_name_rx(const uint8_t *p, uint16_t n);
+#if BLE_LL_ENC
+BLE_API int ble_peer_reject_key(const uint8_t rand[8], uint16_t ediv);
+#endif
+
 /* ble_att.c */
 BLE_API void ble_att_rx(const uint8_t *p, uint16_t n);  /* an ATT PDU from the client */
 BLE_API void ble_att_reset(void);                       /* a new connection, or none */

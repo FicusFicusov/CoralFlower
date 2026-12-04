@@ -221,6 +221,13 @@ static void mac_pair(void);
 
 static void mac_att(const uint8_t *a, int n)
 {
+    static const uint8_t name_read[] = {0x08, 1, 0, 0xFF, 0xFF, 0, 0x2A};
+    if (n == sizeof name_read && !memcmp(a, name_read, sizeof name_read)) {
+        static const uint8_t name[] = {0x09, 13, 3, 0, 'M', 'a', 'c', 'B', 'o', 'o', 'k', ' ', 'P', 'r', 'o'};
+        cen_l2(4, name, sizeof name);
+        return; /* central's GAP server, independent of its MIDI client */
+    }
+
     int i;
     if (a[0] == 0x1D) {                                                 /* an indication: confirmed, then the stall */
         static const uint8_t cf[1] = {0x1E};

@@ -10,6 +10,7 @@
  *     parameters request (accepted when valid), encryption start (BLE_LL_ENC, else refused); LL_UNKNOWN_RSP for
  *     the rest. */
 #include "ble_ll.h"
+#include "ble_host.h"
 #include "ble_hw.h"
 #include "ble_util.h"
 #include "ble_prim.h"
@@ -684,6 +685,7 @@ static void ll_rx_ctrl(const uint8_t *p, uint8_t n)
 #if BLE_LL_ENC
     case LL_ENC_REQ: {
         uint8_t ltk[16], skd[16], i;
+        if (ble_peer_reject_key(p + 1, ble_rd16(p + 9))) return;
         bll.tx_paused = 1;
         ble_hw_rand(d, 12);                        /* SKDs (8), IVs (4) */
         ll_ctrl(LL_ENC_RSP, d, 12);

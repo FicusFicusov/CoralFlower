@@ -9,6 +9,7 @@
  *   [CH] (an outside keyboard's note, on channel CH, 1 if none; VEL 0 lets it go) | btn NAME (a tap: FX SEL
  * ENV LFO EDIT GLO HOME SAVE ARP SEQ PLAY REC OCT- OCT+) | hold NAME down|up | turn ROLE N (SELECT ALGORITHM PRESETS
  * K1..K4 MASTER) | shot NAME (OUTDIR/NAME.ppm) | dump (the firmware's state) | wav on|off (OUTDIR/out.wav)
+ * With CF_BLE_UI_HEADLESS=1 only: ble mac|long|unknown selects the explicit BLE UI test fixture.
  * CF_BOOT_MS (default 1600): how long it runs before the script; a small one lets shots catch the intro.
  * CF_FLASH=PATH: the flash image read before the boot and written after the script (a file that is not there yet:
  * a fresh flash), so a second run sees what the first one saved.
@@ -20,6 +21,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef CF_BLE_UI_HEADLESS
+extern void web_ble_fixture(const char *state);
+#endif
 extern void web_boot(void);
 extern void web_step(uint32_t n);
 extern void web_perf_reset(void);
@@ -193,6 +197,9 @@ int main(int argc, char **argv)
             continue;
         if (sscanf(line, "%31s %31s %31s %31s", cmd, a, b, c) < 1)
             continue;
+#ifdef CF_BLE_UI_HEADLESS
+        if (!strcmp(cmd, "ble")) { web_ble_fixture(a); continue; }
+#endif
         if (!strcmp(cmd, "wait"))
             step((uint32_t)atoi(a));
         else if (!strcmp(cmd, "key") || !strcmp(cmd, "keyq")) {   /* keyq: no time after it (keys at once) */
