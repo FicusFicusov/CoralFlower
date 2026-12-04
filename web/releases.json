@@ -1,15 +1,17 @@
 {
  "releases": [
   {
-   "version": "0.8",
-   "tag": "v0.8",
-   "sha256": "a9dd9a9785c34d69ceeb48e94098d136d7ba7e68c307c34ed2391d71b36b477f",
-   "pkg": "coralflower-0.8.fwsc",
-   "date": "2026-12-03",
-   "title": "Bluetooth MIDI and USB keyboards",
+   "version": "8.0",
+   "tag": "v8.0",
+   "sha256": "c8ca2652d0a75f7352609f13e4173b3902fad13a3c75aaddbc4a00eee124f21a",
+   "pkg": "coralflower-8.0.fwsc",
+   "date": "2026-12-04",
+   "title": "Bluetooth MIDI, USB keyboards and ten patterns",
    "notes": [
-    "Bluetooth MIDI. Play the FM-1 from a phone, tablet or computer over Bluetooth, or play it from a Bluetooth MIDI keyboard. Turn it on in GLOBAL > OTG & BLE with K2: Phone/PC or Keyboard, and the FM-1 is ready to connect at once. On an iPhone or iPad, connect from your music app’s Bluetooth MIDI settings; on a Mac, from Audio MIDI Setup. Notes, controls, MIDI clock and transport go both ways. Bluetooth delivers MIDI in small bursts, so when the FM-1 follows a clock over Bluetooth it plays a steady 20 ms behind it, with every step evenly spaced. Set your app’s clock offset to 20 ms early to line them up.",
-    "USB MIDI keyboards without a computer. Plug a class-compliant USB MIDI keyboard into the FM-1 with an OTG adapter, then turn on OTG in GLOBAL > OTG & BLE with K1. The keyboard needs its own power, from its own supply or a powered hub. Each time you switch the FM-1 on, it starts as a USB device for your computer again.",
+    "Bluetooth MIDI. Play the FM-1 from a phone, tablet or computer over Bluetooth, or play it from a Bluetooth MIDI keyboard. Turn it on in GLOBAL > OTG & BLE with KNOB2: Phone/PC or Keyboard, and the FM-1 is ready to connect at once. On an iPhone or iPad, connect from your music app’s Bluetooth MIDI settings; on a Mac, from Audio MIDI Setup. Notes, controls, MIDI clock and transport go both ways. Bluetooth delivers MIDI in small bursts, so when the FM-1 follows a clock over Bluetooth it plays a steady 20 ms behind it, with every step evenly spaced. Set your app’s clock offset to 20 ms early to line them up.",
+    "See what the FM-1 is connected to. GLOBAL > OTG & BLE shows the name of the phone or computer that is connected. To switch to another device, hold SAVE for a second: for the next 30 seconds the FM-1 waits for the new device, and the old one can’t take it back.",
+    "Ten patterns. The sequencer now has ten patterns, A to J, so you have room for two more. Your patterns and your song stay as they are. In SONG, the upper keys M and m add patterns I and J.",
+    "USB MIDI keyboards without a computer. Plug a class-compliant USB MIDI keyboard into the FM-1 with an OTG adapter, then turn on OTG in GLOBAL > OTG & BLE with KNOB1. The keyboard needs its own power, from its own supply or a powered hub. Each time you switch the FM-1 on, it starts as a USB device for your computer again.",
     "Record over USB. Record the FM-1’s stereo mix in your DAW at 44.1 or 48 kHz (16-bit). The recording includes effects and any metronome clicks. Look for “CoralFlower In” or “CoralFlower FM-1” in your DAW’s audio settings. MIDI works over the same USB connection, and the analogue output stays on.",
     "Fuller chords while everything plays. The FM-1 now plays on both of its processor cores, so chords keep their release tails while the bass, the LAYER and the drums play along. A chord can use up to 12 voices.",
     "MIDI Clock In. When playback is stopped, MIDI Start plays the selected rhythm, pattern or song from the beginning. MIDI Stop halts playback, and MIDI Continue resumes from that point. If your DAW sends a song position while playback is stopped, the FM-1 can resume from there. After your DAW sends MIDI Stop, you can still play the arpeggiator from the FM-1’s keys. You can also play it if the external clock drops out during playback. The sequencer and rhythm hold their place, and the arpeggiator syncs again when the clock returns.",
