@@ -458,7 +458,7 @@ static void ui_knob_info(int k, cf_knob_t *o)
     }
 }
 
-#define CF_MSG_QOFF "QUANTIZE is Off: turn it on"   /* (KEY or SCALE turned while they are dimmed) */
+#define CF_MSG_QOFF "Quantize off: turn [KNOB1]"   /* (KEY or SCALE turned while they are dimmed) */
 static void cf_xnotes_up_all(void);              /* (below: the outside notes held go up) */
 static void ui_knob_turn(int k, int d)
 {
@@ -935,7 +935,7 @@ static void cf_reset_poll(void)                  /* every frame */
     if (cfr.hold) {
         if (!((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u)) {
             cfr.hold = 0;                        /* (let go early: nothing) */
-            cf_message("Hold SAVE 3 seconds");
+            cf_message("Hold [SAVE] 3 seconds");
         } else if (now - cfr.hold >= CF_RESET_HOLD_MS) {
             cfr.hold = 0;
             cfr.fin = 1;
@@ -960,7 +960,7 @@ static void cf_reset_save(void)
     } else if (cfr.arm) {
         cfr.hold = cu.now ? cu.now : 1u;
     } else {
-        cf_message("Turn ACTION to Reset");
+        cf_message("Turn [KNOB4] to Reset");
     }
 }
 
@@ -978,7 +978,7 @@ static void ui_button(uint32_t b)
         return;
     if (cu.scr == SCR_GLO && cu.page[SCR_GLO] == GLO_OTG && b == B_SAVE) {
         if (cf_bt_can_run()) cf_bt_hold = cu.now ? cu.now : 1u;
-        else cf_message(cf_bt_action == CFBT_KEEP ? "Turn ACTION to choose" : "Follow the step on screen");
+        else cf_message(cf_bt_action == CFBT_KEEP ? "Turn [KNOB4] to choose" : "Follow the step on screen");
         return;
     }
     if (cf_reset_page() && b == B_SAVE) {

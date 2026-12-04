@@ -674,7 +674,7 @@ static void cfk_poll(uint32_t now, int silent)
         if (s < 0) {
             if (!cfk_full[part]) {
                 cfk_full[part] = 1;
-                cf_message("8 pattern sounds tweaked:\nSAVE one to keep this");
+                cf_message("8 pattern sounds tweaked:\n[SAVE] one to keep this");
             }
             continue;
         }

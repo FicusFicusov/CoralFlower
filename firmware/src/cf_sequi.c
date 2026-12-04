@@ -195,7 +195,7 @@ static void sq_undo(void)                        /* REC held */
     sq_changed_ms = cu.now;
     if (squ.slot >= sq_st.song.n)
         squ.slot = (uint8_t)(sq_st.song.n ? sq_st.song.n - 1u : 0u);
-    cf_message(sqh.redo ? "Undone (hold REC: redo)" : "Redone");
+    cf_message(sqh.redo ? "Undone: hold [REC] to redo" : "Redone");
 }
 static uint32_t sq_chunk_len(uint32_t k)
 {
@@ -931,7 +931,7 @@ static void sq_sel_poll(void)                    /* every frame: SEL let go in a
         if (!squ.cpy && squ.pat < SQ_NPAT && cu.now - squ.sel_down >= SQ_CLEAR_MS && sq_track_has(sq_cur(), squ.trk)) {
             squ.cpy = 1;
             sq_erase_track(squ.trk);
-            cf_message("Cleared. Hold REC: undo");
+            cf_message("Cleared: hold [REC] to undo");
         }
         return;
     }
@@ -959,7 +959,7 @@ static void sq_sel_poll(void)                    /* every frame: SEL let go in a
             return;
         if (held) {                              /* held, let go: the track in its window */
             if (sq_clear_window())
-                cf_message("Cleared. Hold REC: undo");
+                cf_message("Cleared: hold [REC] to undo");
             else if (cu.pop == POP_MSG)
                 cu.pop = POP_NONE;
             return;

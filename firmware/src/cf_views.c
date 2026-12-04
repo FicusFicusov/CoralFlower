@@ -269,7 +269,7 @@ static void view_usb(int x0)
     uint32_t mode = cf_ble_mode(), events[3] = {cf_usb_host_events(), cf_ble_events_in(), cf_ble_events_out()};
     int bt = cf_ble_ready(), age[3], i;
     char line[40], status[40];
-    const char *hint = 0;
+    const char *hint = 0, *chip_line = 0;
     uint8_t text_ink = FL_INK2;
     for (i = 0; i < 3; i++) {
         if (events[i] != cv_link_seen[i]) { cv_link_seen[i] = events[i]; cv_link_ms[i] = cu.now; }
@@ -331,37 +331,38 @@ static void view_usb(int x0)
         hint = "enter code on your device";
     } else if (!mode) {
         kfmt(line, sizeof line, cf_usb_host_status());
-        hint = host ? "keyboard needs its own power" : "turn BLE to choose a mode";
+        hint = host ? "keyboard needs its own power" : "turn [KNOB2] to choose a mode";
     } else if (!cf_ble_running()) {
         if (cf_bt_status_starts(status, "Waiting to save")) {
             kfmt(line, sizeof line, "stop play and release keys"); hint = "then power FM-1 off and on";
         } else if (cf_bt_status_starts(status, "Restart")) {
             kfmt(line, sizeof line, "BLE is saved"); hint = "power FM-1 off and on";
         } else {
-            kfmt(line, sizeof line, status); hint = "choose BLE on the FM-1";
+            kfmt(line, sizeof line, status); hint = "turn [KNOB2] to choose a mode";
         }
     } else if (cf_bt_status_is(status, "Connecting") || cf_bt_status_is(status, "Pairing / MIDI setup") ||
                cf_bt_status_is(status, "Disconnecting")) {
         kfmt(line, sizeof line, status); hint = "please wait";
     } else if (bt) {
-        kfmt(line, sizeof line, "connected: MIDI in + out"); hint = "turn ACTION to Unlink";
+        kfmt(line, sizeof line, "connected: MIDI in + out"); hint = "turn [KNOB4] to Unlink";
     } else if (mode == CF_BLE_VISIBLE) {
         kfmt(line, sizeof line, status); hint = "connect from your MIDI app";
     } else if (cf_bt_action == CFBT_SCAN) {
         kfmt(line, sizeof line, "find nearby MIDI keyboards"); hint = "hold [SAVE] to search";
     } else if (!cf_bt_status_starts(status, "Choose DEVICE") && !cf_bt_status_starts(status, "Scanning")) {
         kfmt(line, sizeof line, status);
-        hint = cf_bt_can_run() ? "hold [SAVE] to try again" : "choose DEVICE to reconnect";
+        hint = cf_bt_can_run() ? "hold [SAVE] to try again" : "turn [KNOB3] to reconnect";
     } else if (!cf_ble_device_count()) {
         kfmt(line, sizeof line, "looking for MIDI keyboards"); hint = "put keyboard in pairing mode";
     } else if (cf_ble_selected() >= cf_ble_device_count()) {
-        kfmt(line, sizeof line, "turn DEVICE to choose"); hint = "then hold [SAVE] to connect";
+        chip_line = "turn [KNOB3] to choose"; hint = "then hold [SAVE] to connect";
     } else {
         cf_ble_device_name(cf_ble_selected(), line, sizeof line);
-        hint = cf_bt_action == CFBT_CONNECT ? "hold [SAVE] to connect" : "turn ACTION to Connect";
+        hint = cf_bt_action == CFBT_CONNECT ? "hold [SAVE] to connect" : "turn [KNOB4] to Connect";
     }
-    fb_text_halo(&CF_FONT_UI, x0 + 108 - fb_text_w(&CF_FONT_UI, line, 1) / 2,
-                 y + 50, line, text_ink, FL_BG, 1);
+    if (chip_line) draw_chip_text_c(y + 50, chip_line, text_ink);
+    else fb_text_halo(&CF_FONT_UI, x0 + 108 - fb_text_w(&CF_FONT_UI, line, 1) / 2,
+                      y + 50, line, text_ink, FL_BG, 1);
     if (cf_bt_hold) {
         uint32_t elapsed = cu.now - cf_bt_hold, duration = cf_bt_hold_ms();
         fb_rect(x0 + 8, y + 68, 200, 6, FL_BG1);
@@ -527,7 +528,7 @@ static void view_reset(int x0)
         draw_chip_text_c(VIEW_Y + 40, "hold [SAVE] 3 seconds", warn);
         draw_chip_text_c(VIEW_Y + 56, "erases all you made", FL_INK3);
     } else {
-        draw_chip_text_c(VIEW_Y + 40, "turn ACTION to Reset", FL_INK2);
+        draw_chip_text_c(VIEW_Y + 40, "turn [KNOB4] to Reset", FL_INK2);
         draw_chip_text_c(VIEW_Y + 56, "back up first: the site", FL_INK3);
     }
 }
@@ -612,7 +613,7 @@ static void view_bass(int x0)
             str_cpy(b, "Pattern ? Bass row plays", sizeof b);
             b[8] = (char)('A' + cf_sn.sq_pat % SQ_NPAT);
             draw_chip_text_c(ym + 3, b, FL_INK2);
-            draw_chip_text_c(ym + 16, "mute: [SEQ] [SEQ] Bass, K4", FL_INK2);
+            draw_chip_text_c(ym + 16, "mute: [SEQ] [SEQ] Bass, [KNOB4]", FL_INK2);
             py += 7;                           /* (the keys a little lower, under the two lines) */
         }
     } else {
@@ -922,8 +923,8 @@ static void view_va_mod(int x0, uint32_t k)
             b[0] = '+', kint(b + 1, (int)amt, 0);
         fb_text_c(&CF_FONT_UI, (xa + xb) / 2, ym - 16, amt ? b : "0", c, 1);
     }
-    fb_text_halo(&CF_FONT_UI, x0 + 6, VIEW_Y + 62, on ? (amt > 0 ? "raises it" : "lowers it") :
-                 !src ? "SRC: pick what moves it" : !dst ? "DST: pick what it moves" : "AMT: how much", FL_INK3, FL_BG, 1);
+    draw_chip_text(x0 + 6, VIEW_Y + 62, on ? (amt > 0 ? "raises it" : "lowers it") :
+                 !src ? "[KNOB1] pick what moves it" : !dst ? "[KNOB2] pick what it moves" : "[KNOB3] set amount", FL_INK3);
 }
 
 /* the VA's page picture, by section */
@@ -1449,9 +1450,10 @@ static void view_arp(int x0)
         fb_rbox(x0 + 164, VIEW_Y + 50, 44, 11, 2, C_ACC(1));
         fb_text_c(&CF_FONT_UI, x0 + 186, VIEW_Y + 49, "LATCH", FL_BG, 1);
     }
-    fb_text_halo(&CF_FONT_UI, x0 + 6, VIEW_Y + 62, !cu.arp_on ? "off: turn ON/OFF to play it" : cu.page[SCR_ARP] ?
+    draw_chip_text(x0 + 6, VIEW_Y + 62, !cu.arp_on ?
+                 (cu.page[SCR_ARP] ? "off: turn [SELECT] to Pattern" : "off: turn [KNOB1] to play it") : cu.page[SCR_ARP] ?
                  (cs.arp.latch ? "plays on when you let go" : "stops when you let go") : run ? WHAT[mode] :
-                 "hold a chord to play it", FL_INK3, FL_BG, 1);
+                 "hold a chord to play it", FL_INK3);
 }
 
 /* -------------------------------------------------------------- SAVE --- */
