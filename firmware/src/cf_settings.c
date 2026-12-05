@@ -52,9 +52,16 @@ static uint8_t cfs_tidy;                  /* the flash is tidy (storage.c st_tid
 
 static uint8_t cfs_background_tidy;
 static void cfs_background_done(int rc);
-static int cfs_background_put(uint32_t obj, const void *src, uint32_t len)
+/* while the audio plays: the cooperative writer suspends an erase, the blocking one (8.0.1, as 0.7.1) waits for
+ * silence, so a write that needs an erase is refused now and retried a second later */
+#ifdef CF_FLASH_COOP
+#define CFS_PLAY_HOW 0u
+#else
+#define CFS_PLAY_HOW ST_NOERASE
+#endif
+static int cfs_background_put(uint32_t obj, const void *src, uint32_t len, uint32_t how)
 {
-    int rc = st_async_put(obj, src, len, 0u, cfs_background_done);
+    int rc = st_async_put(obj, src, len, how, cfs_background_done);
     if (!rc) {
         cfs_background_tidy = 0;
         if (obj == CF_SET_OBJ)
@@ -402,7 +409,7 @@ static void cfps_poll(uint32_t now, int silent)
     if (!quiet && felucca_dbg.last_us * 20u > HALF_FRAMES * 1000000u / FS * 17u)
         return;
     cfps.check = h;
-    if (cfs_background_put(OBJ_CFPSND, &cfps, sizeof cfps) < 0)
+    if (cfs_background_put(OBJ_CFPSND, &cfps, sizeof cfps, quiet ? 0u : CFS_PLAY_HOW) < 0)
         cfps_retry_ms = now + 1000u;
 }
 static void cfps_flush(void)                       /* a backup's LIST: what is not written yet, now */
@@ -515,9 +522,9 @@ static void cfs_background_done(int rc)
 }
 _Static_assert(sizeof(cf_rec_t) <= ST_ASYNC_MAX && sizeof(cfps_rec_t) <= ST_ASYNC_MAX &&
                sizeof(cfk_rec_t) <= ST_ASYNC_MAX, "autosave snapshot fits every settings record");
-static int cfk_background_write(uint32_t st, const cfk_rec_t *r)
+static int cfk_background_write(uint32_t st, const cfk_rec_t *r, uint32_t how)
 {
-    int rc = cfs_background_put(cfk_obj(st), r, sizeof *r);
+    int rc = cfs_background_put(cfk_obj(st), r, sizeof *r, how);
     if (!rc) {
         cfk_head(st, r);                          /* visible via st_load's pending snapshot */
         cfk_st[st].drop = 0;
@@ -713,7 +720,7 @@ static void cfk_poll(uint32_t now, int silent)
         quiet = silent && now - cfk_changed_ms[part] >= CF_SET_QUIET_MS;
         if (!quiet && felucca_dbg.last_us * 20u > HALF_FRAMES * 1000000u / FS * 17u)
             return;                               /* (over 85 %: the write waits for room) */
-        if (cfk_background_write((uint32_t)s, &cfk_rec) != 0)
+        if (cfk_background_write((uint32_t)s, &cfk_rec, quiet ? 0u : CFS_PLAY_HOW) != 0)
             cfk_retry_ms = now + 1000u;           /* flash error */
         return;
     }
@@ -726,7 +733,7 @@ static void cfk_poll(uint32_t now, int silent)
             cfk_rec.part = cfk_st[st].part;
             cfk_rec.np = (uint8_t)P_COUNT;
             cfk_rec.check = cfs_fnv(&cfk_rec, (uint32_t)__builtin_offsetof(cfk_rec_t, check));
-            if (cfk_background_write(st, &cfk_rec) != 0)
+            if (cfk_background_write(st, &cfk_rec, quiet ? 0u : CFS_PLAY_HOW) != 0)
                 cfk_retry_ms = now + 1000u;
             return;
         }
@@ -798,7 +805,7 @@ static void settings_poll(void)
     if (!quiet && felucca_dbg.last_us * 20u > HALF_FRAMES * 1000000u / FS * 17u)
         return;                                   /* (over 85 %: audio.c sheds voices; the write waits for room) */
     cf_settings_record();
-    if (cfs_background_put(CF_SET_OBJ, &cf_rec, sizeof cf_rec) < 0)
+    if (cfs_background_put(CF_SET_OBJ, &cf_rec, sizeof cf_rec, quiet ? 0u : CFS_PLAY_HOW) < 0)
         cfs_retry_ms = now + 1000u;
 }
 

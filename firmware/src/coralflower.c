@@ -183,7 +183,16 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n);
 #if FELUCCA_FLASH
 #include "fm1_flash.h"
 #define ST_ASYNC 1
+/* 8.0.1: the v0.7.1 blocking writer on every chip. The cooperative one (fm1_flash_coop.h: 32 bytes a rendered half)
+ * spent ~10 s in the main loop on each 3840-byte pattern chunk, so the screen froze while the keys still played
+ * (measured on the owner's Puya unit), and it never ran on a real UCUN chip. -DCF_FLASH_COOP_ENABLE=1 brings it back;
+ * its tests still define CF_FLASH_COOP themselves. The header stays for the boot recovery of a suspended NOR. */
+#ifndef CF_FLASH_COOP_ENABLE
+#define CF_FLASH_COOP_ENABLE 0
+#endif
+#if CF_FLASH_COOP_ENABLE
 #define CF_FLASH_COOP 1
+#endif
 #include "fm1_flash_coop.h"
 static void cf_flash_input(void);
 #define ST_FLASH_PUMP() cf_flash_input()

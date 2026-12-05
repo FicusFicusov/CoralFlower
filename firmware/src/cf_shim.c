@@ -45,14 +45,16 @@ static void persist_boot(void)
     flash_ok = fm1_flash_supported(id);
 #ifdef CF_FLASH_COOP
     st_flash.jedec = id;
-    if (flash_ok) {
+#endif
+    if (flash_ok) {                                        /* (8.0's cooperative writer: a reset mid-write left it suspended) */
         uint32_t s = FL_FAR(fl_status_ram)();
         if (s & (FLS_SUS_MASK | 3u)) {
             if (FL_FAR(fl_recover_ram)()) flash_ok = 0;
+#ifdef CF_FLASH_COOP
             else st_flash.recoveries++;
+#endif
         }
     }
-#endif
     irq_restore(f);
     if (!flash_ok)
         return;

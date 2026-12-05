@@ -177,7 +177,13 @@ static int st_erase(uint32_t off)
     }
     return 0;
 #else
+#ifdef CF_UNIT
+    /* (the DAC words now playing, l << OUT_SHIFT: audio_loud() would keep the 1 KB scope history and its ISR stores) */
+    for (uint32_t i = 0; i < sizeof abuf / sizeof abuf[0]; i++)
+        if (abuf[i] > (32 << OUT_SHIFT) || abuf[i] < -(32 << OUT_SHIFT)) { st_holes++; break; }
+#else
     st_holes += (uint32_t)audio_loud();
+#endif
     f = irq_save();
     audio_silence();
     rc = FL_FAR(fl_erase4k_ram)(off, &took);

@@ -96,7 +96,7 @@ static void sound_and_foreground(void)
     st_async_drain(); watch = 0;
     trk[0].p[P_ATK] = 31; cf_edited(0); cfk_build(0, &cfk_rec);
     uint32_t hash = cfk_rec.check;
-    CHECK(cfk_background_write(0, &cfk_rec) == 0, "sound tweak queued");
+    CHECK(cfk_background_write(0, &cfk_rec, 0u) == 0, "sound tweak queued");
     for (unsigned i=0; !fnor.suspended && st_async_busy() && i<1000; i++) {
         advance_us(100); st_async_poll();
     }
@@ -117,7 +117,7 @@ static void sound_and_foreground(void)
           "backup flush persists a drop received during save");
 
     cs.bpm++; cf_settings_record();
-    CHECK(cfs_background_put(CF_SET_OBJ, &cf_rec, sizeof cf_rec) == 0, "settings queued before foreground write");
+    CHECK(cfs_background_put(CF_SET_OBJ, &cf_rec, sizeof cf_rec, 0u) == 0, "settings queued before foreground write");
     /* A caller may already own st_buf when st_put drains the background job. */
     uint8_t expected[96]; memset(expected, 0x5a, sizeof expected); memcpy(st_buf, expected, sizeof expected);
     CHECK(st_put(OBJ_CFEDIT2, st_buf, sizeof expected, ST_ROLL) == 0, "foreground write drains queued save");
@@ -126,7 +126,7 @@ static void sound_and_foreground(void)
           "draining autosave preserves foreground scratch source");
 
     cs.bpm++; cf_settings_record();
-    CHECK(cfs_background_put(CF_SET_OBJ, &cf_rec, sizeof cf_rec) == 0, "queued save before LIST");
+    CHECK(cfs_background_put(CF_SET_OBJ, &cf_rec, sizeof cf_rec, 0u) == 0, "queued save before LIST");
     uint32_t saved = cf_rec.check;
     crb_list();
     CHECK(!st_async_busy() && cfs_saved == saved && crb.listed, "backup LIST drains and includes pending save");
@@ -173,7 +173,7 @@ int main(int argc, char **argv)
     ua_reset(); ua_cfg_build(); ua_rate_set(rate); ua_set_interface(UA_IF_CAP, 1); ua_service(); sim_on = 1;
     if(!strncmp(argv[1],"restart",7)) {
         cs.bpm++;cf_settings_record();
-        CHECK(cfs_background_put(CF_SET_OBJ,&cf_rec,sizeof cf_rec)==0,"save queued before update gesture");
+        CHECK(cfs_background_put(CF_SET_OBJ,&cf_rec,sizeof cf_rec,0u)==0,"save queued before update gesture");
         for(unsigned i=0;!fnor.suspended&&st_async_busy()&&i<1000;i++){advance_us(100);st_async_poll();}
         CHECK(fnor.suspended,"update fixture has a suspended NOR operation");
         setenv("EMU_STUB",!strcmp(argv[1],"restart-rom")?"0":"2",1);atexit(verify_restart);
