@@ -288,9 +288,13 @@ static void sq_load(void)                        /* power-on */
 static struct {
     sq_pat_t pat;
     sq_song_t song;
-    uint8_t chunk[SQ_CHUNK];
+    union {
+        uint8_t chunk[SQ_CHUNK];
+        cfl_data_t loop;                       /* boot import ends before the first chunk is built */
+    };
     uint32_t hash, index;
 } sq_save_view __attribute__((section(".pool"), aligned(4)));
+_Static_assert(sizeof(cfl_data_t) <= SQ_CHUNK, "legacy loop shares the save chunk without growing the pool");
 static void sq_save_overlay(uint32_t off, uint32_t len, uint32_t at, const void *src, uint32_t n)
 {
     uint32_t a = off > at ? off : at, b = off + len < at + n ? off + len : at + n;
@@ -1540,7 +1544,6 @@ static void sq_home_undo(void)                   /* REC held */
  * and each chord is written where it began, as long as it sounded, its bass with it; 8 bars at most (a longer loop's
  * rest is left out). The pattern follows the key, as the loop did. Written to flash at once, then the loop leaves it.
  * No free pattern: the loop stays for the next power-on, and a message says so */
-static cfl_data_t sq_loop_buf __attribute__((section(".pool")));
 static int sq_bass_of(const cf_chord_out_t *o, uint8_t out[2])   /* (cf_play.c cfp_bass_notes_of, on the settings) */
 {
     int n = 0, b;
@@ -1573,7 +1576,11 @@ static void sq_loop_put(sq_pat_t *p, const sq_ev_t *v, uint32_t t0, uint32_t t1)
 }
 static void sq_from_loop(void)
 {
-    cfl_data_t *d = &sq_loop_buf;
+    /* Only cf_ui_init calls this in production, before autosave starts.
+     * Also release a borrowed chunk if import is invoked with a job pending.
+     * Storage's input pump cannot start a save or write this scratch buffer. */
+    st_async_drain();
+    cfl_data_t *d = &sq_save_view.loop;
     static cf_chord_t c;                         /* (static: not on the stack) */
     cf_chord_cfg_t g = cs.chord;
     sq_pat_t *p;
@@ -1636,12 +1643,13 @@ static void sq_from_loop(void)
     if (!p->nev)                                 /* (no chord in it: no pattern) */
         p->bars = 0;
     sq_dirty = 1;
-    sq_save_write();                             /* (in flash before the loop goes: a power-off between loses nothing) */
+    /* Last use of d is above: sq_save_write now owns the union as chunk.
+     * Persist the pattern before clearing the old loop, including on retry. */
+    sq_save_write();
     if (sq_dirty)                                /* (a flash error: the loop stays for the next power-on) */
         return;
-    for (i = 0; i < 16u; i++)
-        ((uint8_t *)d)[i] = 0;
-    (void)st_save(OBJ_CFLOOP, d, 16u);           /* (as SAVE > Loop > Delete did) */
+    memset(sq_save_view.chunk, 0, 16u);
+    (void)st_save(OBJ_CFLOOP, sq_save_view.chunk, 16u); /* (as SAVE > Loop > Delete did) */
     if (p->bars) {
         sqk.last = (uint8_t)f;
         str_cpy(m, "Your saved loop is now\nPattern X in the SEQUENCER", sizeof m);

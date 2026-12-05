@@ -322,12 +322,50 @@ static void verify_restart(void)
            st_async_busy(),fnor.suspended,st_io_active,checks,failed);
     fflush(stdout);if(failed)_Exit(1);
 }
+static void legacy_loop_shared_chunk(void)
+{
+    static cfl_data_t legacy;
+    static sq_pat_t migrated;
+    static uint8_t queued[SQ_CHUNK], disk[SQ_CHUNK];
+    st_async_drain();
+    sq_defaults(); cs.beats = 4; cs.chord.algo = CF_ALG_TOP_LOCK;
+    legacy.magic = CFL_MAGIC; legacy.len = 8u * CFL_PPQN;
+    legacy.nlayers = 1; legacy.algo = CF_ALG_TOP_LOCK; legacy.beats = 4;
+    legacy.nev = CFL_MAX_EV;
+    const cfl_ev_t events[] = {{0, 15, CFL_DOWN}, {1, 15, 0}, {2, 7, CFL_DOWN},
+                              {380, 7, 0}, {384, 4, CFL_DOWN}, {760, 4, 0}};
+    memcpy(legacy.ev, events, sizeof events);
+    for (unsigned i = sizeof events / sizeof events[0]; i < CFL_MAX_EV; i++)
+        legacy.ev[i] = events[5];             /* full-sized, sorted loop; repeated release is inert */
+    CHECK(st_save(OBJ_CFLOOP, &legacy, sizeof legacy) == 0, "maximum legacy loop seeded");
+    CHECK((void *)&sq_save_view.loop == (void *)sq_save_view.chunk,
+          "legacy import and save chunk actually share storage");
+    memset(queued, 0xa5, sizeof queued);
+    memcpy(sq_save_view.chunk, queued, sizeof queued);
+    CHECK(st_async_put_ref(OBJ_PROJECT0, sq_save_view.chunk, sizeof queued, ST_ROLL, 0) == 0,
+          "borrowed chunk pending before legacy import");
+    sq_from_loop();
+    CHECK(!st_async_busy() && st_load(OBJ_PROJECT0, disk, sizeof disk) == sizeof queued &&
+          !memcmp(disk, queued, sizeof queued), "import drains borrowed chunk before overwriting it");
+    CHECK(sq_has(0) && sq_st.pat[0].nev == 2 && sq_st.pat[0].tb[SQ_CHORDS] == 2,
+          "maximum legacy loop becomes two chords across two bars");
+    migrated = sq_st.pat[0];
+    memset(&sq_st, 0, sizeof sq_st); sq_load();
+    CHECK(!memcmp(&sq_st.pat[0], &migrated, sizeof migrated),
+          "cooperative save persisted the migrated pattern before releasing the loop");
+    memset(disk, 0xa5, 16);
+    CHECK(st_load(OBJ_CFLOOP, disk, sizeof disk) == 16, "successful migration clears legacy loop");
+    for (unsigned i = 0; i < 16; i++) CHECK(disk[i] == 0, "legacy tombstone bytes unchanged");
+    printf("POOL SHARING loop=%zu chunk=%zu save_view=%zu checks=%u failures=%u\n",
+           sizeof legacy, sizeof sq_save_view.chunk, sizeof sq_save_view, checks, failed);
+}
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
     unsigned chip = strstr(argv[1], "ucun") ? 1u : (unsigned)atoi(argv[1]); rate = 44100;
     web_boot(); web_step(5000); web_enc(EMU_E_PRESETS, -4); web_step(1500);
     web_keys(1u << 7); web_step(500); st_async_drain();
+    if (strncmp(argv[1], "restart", 7)) legacy_loop_shared_chunk();
     wave = fopen("/dev/null", "wb"); if (!wave) return 2;
     fnor_reset(emu_flash, chip, 1); fnor.byte_us = 2;
     memset(&st_flash, 0, sizeof st_flash); st_flash_identify(chip ? 0xB36014u : 0x856014u);
