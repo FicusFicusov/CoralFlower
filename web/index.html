@@ -27,7 +27,12 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="fonts/DepartureMono.woff" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="site.css">
-<script>document.documentElement.classList.add("js");</script>
+<link rel="stylesheet" href="videos.css">
+<script>
+document.documentElement.classList.add("js");
+// Load the shared showcase after its markup exists, alongside the existing page scripts.
+document.addEventListener("DOMContentLoaded", () => { void import("./videos.js"); }, { once: true });
+</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -37,6 +42,7 @@
     <nav class="site-nav" aria-label="Sections">
       <a href="#features">Features</a>
       <a href="#garden">Garden</a>
+      <a href="videos/">Videos</a>
       <a href="#safety">Safety</a>
       <a href="#faq">FAQ</a>
       <a href="play/">Play</a>
@@ -99,6 +105,19 @@
   </section>
 
   <!-- 3 features: is it worth it -->
+  <section class="section scope-surface" id="made-with" aria-labelledby="made-with-title" data-video-showcase data-video-list="videos.json" data-mode="main">
+    <div class="container">
+      <div class="section-head">
+        <p class="eyebrow">From the community</p>
+        <h2 class="display-2" id="made-with-title">Made with CoralFlower</h2>
+        <p class="lead">Jams and reviews by FM-1 players. Thank you for filming it.</p>
+      </div>
+      <div class="video-grid" data-video-grid="creators"></div>
+      <noscript><p>Watch <a href="https://www.youtube.com/hashtag/coralflower">#CoralFlower videos on YouTube</a>, or enable JavaScript to play them here.</p></noscript>
+      <div class="actions video-section-links"><a href="videos/">All videos →</a></div>
+    </div>
+  </section>
+
   <section class="section scope-inverse" id="features" aria-labelledby="features-title">
     <div class="container">
       <div class="section-head">
@@ -408,6 +427,7 @@
         <h2 id="foot-site">Site</h2>
         <ul>
           <li><a href="play/">Play in the browser</a></li>
+          <li><a href="videos/">Videos</a></li>
           <li><a href="#install">Install</a></li>
           <li><a href="https://github.com/FicusFicusov/CoralFlower/releases" target="_blank" rel="noopener">Releases</a></li>
           <li><a href="https://github.com/FicusFicusov/CoralFlower" target="_blank" rel="noopener">Source code</a></li>

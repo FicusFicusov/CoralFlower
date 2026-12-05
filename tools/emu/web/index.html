@@ -18,6 +18,8 @@
 <link rel="apple-touch-icon" href="../apple-touch-icon.png">
 <link rel="preload" href="../fonts/DepartureMono.woff" as="font" type="font/woff" crossorigin>
 <link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="../videos.css">
+<script type="module" src="../videos.js"></script>
 <script>document.documentElement.classList.add("js");</script>
 </head>
 <body>
@@ -28,6 +30,7 @@
     <nav class="site-nav" aria-label="Sections">
       <a href="../#features">Features</a>
       <a href="../#garden">Garden</a>
+      <a href="../videos/">Videos</a>
       <a href="../#safety">Safety</a>
       <a href="../#faq">FAQ</a>
       <a href="./" aria-current="page">Play</a>
@@ -62,6 +65,20 @@
         <label class="play__select" hidden>Out <select id="mout"><option value="">none</option></select></label>
         <label class="play__select" hidden>In <select id="min"><option value="">none</option></select></label>
         <button id="reset" class="btn btn--secondary btn--sm" type="button" title="Forget the settings and sounds saved in this browser">Clear saved data</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--band scope-surface video-strip" aria-labelledby="real-fm1-title" data-video-showcase data-video-list="videos.json" data-mode="play">
+    <div class="container">
+      <div class="section-head">
+        <h2 class="display-2" id="real-fm1-title">See it on a real FM-1</h2>
+      </div>
+      <div class="video-grid" data-video-grid="creators"></div>
+      <noscript><p>Watch <a href="https://www.youtube.com/hashtag/coralflower">#CoralFlower videos on YouTube</a>, or enable JavaScript to play them here.</p></noscript>
+      <div class="actions video-section-links">
+        <a href="../videos/">All videos →</a>
+        <a href="../videos/#featured">Made a video? Get featured</a>
       </div>
     </div>
   </section>
