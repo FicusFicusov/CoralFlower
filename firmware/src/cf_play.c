@@ -446,7 +446,7 @@ static int cfp_same(const uint8_t *a, int n, const uint8_t *b, int m)
     return 1;
 }
 
-/* the parts follow the chord model. how: 0 a fresh strike (a root key went down), 1 a change under held keys */
+/* the parts follow the chord model. how: 0 a root down, 1 a change, 2 a HOLD press (ARP off): re-strike */
 static void cfp_sync(int how)
 {
     const cf_chord_out_t *o = &cfc.out;
@@ -475,7 +475,9 @@ static void cfp_sync(int how)
                always && !o->single && mv ? 3 : how == 0 ? 0 : 1;
     int bmode = strike && cfp.nb && mb ? 4 : glide && cfp.nb && mb ? notes : always && !cfp.nb && mb && cfp.nlb ? 3 :
                 how == 0 ? 0 : 1;
-    if (m && (!cfp.n || how == 0))
+    if (how == 2)                                    /* HOLD presses use Chord's attack/glide, even at the same pitch */
+        mode = bmode = 4;
+    if (m && (!cfp.n || how != 1))
         cfp.onset++;
 #ifdef CF_TRACE                                      /* (the headless runner, -DCF_TRACE: every change) */
     {
@@ -515,15 +517,20 @@ static void cfp_sync(int how)
 static void cfp_key(int key, int down)
 {
     int idx, role = key >= CF_KEY_EXT ? CF_ROLE_ROOT : cf_key_role(cfc.cfg.algo, key, &idx);   /* (an outside root) */
+    int strike = cfc.hold && !cfa.on && down && (role == CF_ROLE_ROOT ||
+                 (role == CF_ROLE_BUTTON && !cf_is_off(&cfc.cfg, idx)));
     /* RETRIG Wait: a button under held keys waits for the next root; but one pressed or let go just after a root went
      * down (fingers are never quite together) still makes that root's chord */
-    cfc.keep = cfp_cfg.retrig == CF_RT_WAIT &&
+    cfc.keep = !strike && cfp_cfg.retrig == CF_RT_WAIT &&
                (role != CF_ROLE_BUTTON || (uint32_t)(cf_now_ms - cfp.root_ms) >= CFP_GATHER_MS);
     if (role == CF_ROLE_ROOT && down)
         cfp.root_ms = cf_now_ms;
-    if (!cf_chord_key(&cfc, key, down))
-        return;
-    cfp_sync(role == CF_ROLE_ROOT && down ? 0 : 1);
+    if (!cf_chord_key(&cfc, key, down)) {
+        if (!strike || !cfc.out.sounding)
+            return;
+        cfc.out.serial++;                            /* same chord, new press: REC must observe this onset too */
+    }
+    cfp_sync(strike ? 2 : role == CF_ROLE_ROOT && down ? 0 : 1);
 }
 
 static void cfp_config(void)                         /* CFE_CONFIG: the UI's settings */
