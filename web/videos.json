@@ -1,0 +1,158 @@
+{
+ "updated": "2026-12-05",
+ "hashtag": "#CoralFlower",
+ "channel": {
+  "name": "FicusFicusov",
+  "handle": "@ficusficusov",
+  "url": "https://www.youtube.com/@ficusficusov",
+  "subscribe": "https://www.youtube.com/@ficusficusov?sub_confirmation=1"
+ },
+ "tags": {
+  "jam": "Jam",
+  "review": "Review",
+  "sounds": "Sound tour",
+  "short": "Short"
+ },
+ "creators": [
+  {
+   "id": "hmYPh5CYtWw",
+   "start": 267,
+   "title": "FM-1: Amazing things are happening with this little synth",
+   "author": "David Hilowitz Music",
+   "author_url": "https://www.youtube.com/@DavidHilowitzMusic",
+   "tags": ["review"],
+   "format": "video",
+   "note": "CoralFlower from 4:27",
+   "views": 1828896,
+   "likes": 22248,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "JIJYiuF-H4U",
+   "start": 0,
+   "title": "Orchid Chord Generation on the $67 FM-1",
+   "author": "substatica drones",
+   "author_url": "https://www.youtube.com/@substaticadrones",
+   "tags": ["review"],
+   "format": "video",
+   "views": 25935,
+   "likes": 296,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "j2BLvCsBb7Q",
+   "start": 0,
+   "title": "FM-1 Choral Flower",
+   "author": "DECIMA1",
+   "author_url": "https://www.youtube.com/@DECIMA1",
+   "tags": ["jam"],
+   "format": "video",
+   "views": 16003,
+   "likes": 269,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "vkEsGLYkMLM",
+   "start": 0,
+   "title": "The Best FM-1 Firmwares Right Now – 14 Community Picks out of 356",
+   "author": "zvenson",
+   "author_url": "https://www.youtube.com/@sonzven",
+   "tags": ["review"],
+   "format": "video",
+   "views": 9179,
+   "likes": 350,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "3E7KThcTBic",
+   "start": 0,
+   "title": "Late for the FM-1 train, but in time to celebrate Zelda Ocarina of Time",
+   "author": "Delphi",
+   "author_url": "https://www.youtube.com/@valerio.delphi",
+   "tags": ["jam", "short"],
+   "format": "short",
+   "views": 1386,
+   "likes": 16,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "lT_ioaFejhQ",
+   "start": 0,
+   "title": "CoralFlower – M-Vave FM-1 chords machine | All presets (No talking)",
+   "author": "e y l v y",
+   "author_url": "https://www.youtube.com/@eylvy",
+   "tags": ["sounds"],
+   "format": "video",
+   "views": 677,
+   "likes": 6,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "0H9DdJUNibo",
+   "start": 0,
+   "title": "Love this thing | M-Wave FM1 | Coralflower",
+   "author": "VizArt",
+   "author_url": "https://www.youtube.com/@vizart2432",
+   "tags": ["jam"],
+   "format": "video",
+   "views": 199,
+   "likes": 5,
+   "added": "2026-12-05"
+  }
+ ],
+ "official": [
+  {
+   "id": "rT25I17RFK8",
+   "start": 0,
+   "title": "Jamming on my M-VAVE FM-1 with CoralFlower: one key, whole chords",
+   "author": "FicusFicusov",
+   "author_url": "https://www.youtube.com/@ficusficusov",
+   "tags": ["jam"],
+   "format": "video",
+   "views": 62422,
+   "likes": 886,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "wbLWAtoVnyo",
+   "start": 0,
+   "title": "Orchid-inspired chord firmware for the M-VAVE FM-1",
+   "author": "FicusFicusov",
+   "author_url": "https://www.youtube.com/@ficusficusov",
+   "tags": ["short"],
+   "format": "short",
+   "views": 17800,
+   "likes": 499,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "zRitmyMszlE",
+   "start": 0,
+   "title": "My M-VAVE FM-1 firmware has a rhythm machine now | CoralFlower 0.6",
+   "author": "FicusFicusov",
+   "author_url": "https://www.youtube.com/@ficusficusov",
+   "tags": ["review"],
+   "format": "video",
+   "views": 2458,
+   "likes": 51,
+   "added": "2026-12-05"
+  },
+  {
+   "id": "R92zZo6pRec",
+   "start": 0,
+   "title": "CoralFlower 0.5: Autosave, HOLD and MIDI keyboards on my M-VAVE FM-1",
+   "author": "FicusFicusov",
+   "author_url": "https://www.youtube.com/@ficusficusov",
+   "tags": ["review"],
+   "format": "video",
+   "views": 550,
+   "likes": 5,
+   "added": "2026-12-05"
+  }
+ ],
+ "elsewhere": [
+  { "title": "CoralFlower on The Firmware Hub", "site": "thefirmwarehub.com", "url": "https://thefirmwarehub.com/" },
+  { "title": "CoralFlower on Sloppy Loops", "site": "sloppyloops.io", "url": "https://sloppyloops.io/hub/m-vave/fm-1/coralflower" },
+  { "title": "CoralFlower on Rackears", "site": "rackears.io", "url": "https://www.rackears.io/patches/coralflower" }
+ ]
+}
