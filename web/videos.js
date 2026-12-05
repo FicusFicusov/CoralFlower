@@ -2,7 +2,6 @@
 // The module's address is the site root, including when loaded by /play/ or /videos/.
 const base = new URL('./', import.meta.url);
 const hashtagURL = 'https://www.youtube.com/hashtag/coralflower';
-const copyText = '#CoralFlower @ficusficusov';
 const score = (video) => (Number(video.likes) || 0) * 50 + (Number(video.views) || 0);
 const ranked = (videos) => [...videos].sort((a, b) => score(b) - score(a));
 
@@ -166,36 +165,49 @@ function videoCard(video, tags, creator, openPlayer) {
   return card;
 }
 
-function setupCopy(root) {
-  const button = root.querySelector('[data-video-copy]');
-  if (!button) return;
-  button.hidden = false;
-  const status = root.querySelector('[data-video-copy-status]');
-  let timer;
-  button.addEventListener('click', async () => {
-    clearTimeout(timer);
-    let copied = false;
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const field = element('textarea');
+    field.value = text;
+    field.readOnly = true;
+    field.style.cssText = 'position:fixed;inset:0 auto auto 0;opacity:0;pointer-events:none';
+    const focused = document.activeElement;
+    document.body.append(field);
     try {
-      await navigator.clipboard.writeText(copyText);
-      copied = true;
-    } catch {
-      const field = element('textarea');
-      field.value = copyText;
-      field.setAttribute('readonly', '');
-      field.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
-      document.body.append(field);
       field.select();
-      try { copied = document.execCommand('copy'); } catch { /* Show a manual fallback below. */ }
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
       field.remove();
-      button.focus({ preventScroll: true });
+      focused?.focus({ preventScroll: true });
     }
-    button.textContent = copied ? 'Copied' : `Copy ${copyText}`;
-    if (status) status.textContent = copied ? 'Copied' : `Select and copy: ${copyText}`;
-    timer = setTimeout(() => {
-      button.textContent = `Copy ${copyText}`;
-      if (status && copied) status.textContent = '';
-    }, 2000);
-  });
+  }
+}
+
+function setupCopy(root) {
+  const status = root.querySelector('[data-video-copy-status]');
+  for (const button of root.querySelectorAll('[data-video-copy]')) {
+    const label = button.lastElementChild;
+    const original = label.textContent;
+    const text = button.dataset.videoCopy;
+    let timer;
+    button.hidden = false;
+    button.addEventListener('click', async () => {
+      const copied = await copyToClipboard(text);
+      clearTimeout(timer);
+      label.textContent = copied ? 'Copied' : original;
+      const message = copied ? `Copied ${text}` : `Select and copy: ${text}`;
+      status.textContent = message;
+      if (copied) timer = setTimeout(() => {
+        label.textContent = original;
+        if (status.textContent === message) status.textContent = '';
+      }, 2000);
+    });
+  }
 }
 
 function populate(root, data) {
@@ -246,6 +258,11 @@ function populate(root, data) {
       return card;
     }));
   }
+  const channel = root.querySelector('[data-video-channel]');
+  if (channel) {
+    channel.href = data.channel.url;
+    root.querySelector('[data-video-channel-videos]').href = data.channel.url.replace(/\/$/, '') + '/videos';
+  }
   const subscribe = root.querySelector('[data-video-subscribe]');
   if (subscribe) {
     subscribe.href = data.channel.subscribe;
@@ -276,6 +293,11 @@ if (roots.length) {
           }
         }
         root.dataset.videoState = 'error';
+      }
+    })
+    .finally(() => {
+      if (roots.some(root => root.dataset.mode === 'videos')) {
+        document.dispatchEvent(new Event('video-showcase-rendered'));
       }
     });
 }

@@ -40,6 +40,11 @@
 .video-steps li { padding: var(--space-m); border: var(--border-w) solid var(--color-border); border-radius: var(--radius-m); background: var(--color-surface); }
 .video-steps__number { display: block; margin-bottom: var(--space-l); color: var(--color-accent); font: var(--fs-2xl) / 1 var(--font-display); }
 .video-steps p { margin-top: var(--space-xs); color: var(--color-text-muted); }
+/* site.css already reserves the header height through root scroll-padding. */
+[data-mode="videos"] section[id] { scroll-margin-top: var(--space-2xs); }
+.js [data-mode="videos"] .video-grid:empty { min-height: 21rem; }
+.video-step-actions { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin-top: var(--space-s); }
+.video-step-actions .btn { max-width: 100%; white-space: normal; }
 .video-featured-copy { margin-top: var(--space-l); max-width: var(--measure); }
 .video-ideas { margin-top: var(--space-xl); padding-left: var(--space-m); border-left: 3px solid var(--color-accent); }
 .video-ideas ul { padding-left: var(--space-m); }

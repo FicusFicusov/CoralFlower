@@ -8,7 +8,7 @@
 <meta name="description" content="Jams, reviews and sound tours by FM-1 players. Watch CoralFlower in action, install the firmware, and get your own video featured.">
 <meta name="theme-color" content="#110A02">
 <meta property="og:title" content="Made with CoralFlower – videos for the M-VAVE FM-1">
-<meta property="og:description" content="Jams, reviews and sound tours by FM-1 players. Thank you for filming it.">
+<meta property="og:description" content="Jams, reviews and sound tours by FM-1 players. Thank you for filming it!">
 <meta property="og:image" content="https://ficusficusov.github.io/CoralFlower/videos/thumbs/hmYPh5CYtWw.jpg">
 <link rel="canonical" href="https://ficusficusov.github.io/CoralFlower/videos/">
 <link rel="icon" href="../favicon.svg" type="image/svg+xml">
@@ -18,7 +18,41 @@
 <link rel="stylesheet" href="../site.css">
 <link rel="stylesheet" href="../videos.css">
 <script type="module" src="../videos.js"></script>
-<script>document.documentElement.classList.add("js");</script>
+<script>
+document.documentElement.classList.add('js');
+// Start watching input before the module or its video list finishes loading.
+(() => {
+  let userScrolled = false;
+  const inputs = new AbortController();
+  const options = { passive: true, capture: true, signal: inputs.signal };
+  const cancelAlignment = () => { userScrolled = true; };
+  window.addEventListener('wheel', cancelAlignment, options);
+  window.addEventListener('touchmove', cancelAlignment, options);
+  window.addEventListener('pointerdown', event => {
+    if (event.button === 1 || event.clientX >= document.documentElement.clientWidth) cancelAlignment();
+  }, options);
+  window.addEventListener('keydown', event => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) cancelAlignment();
+  }, options);
+
+  function alignTarget() {
+    let id;
+    try { id = decodeURIComponent(location.hash.slice(1)); } catch { return; }
+    document.getElementById(id)?.scrollIntoView({ behavior: 'instant', block: 'start' });
+  }
+  window.addEventListener('hashchange', () => {
+    userScrolled = false;
+    alignTarget();
+  });
+  document.addEventListener('video-showcase-rendered', async () => {
+    await document.fonts.ready;
+    requestAnimationFrame(() => {
+      if (!userScrolled) alignTarget();
+      inputs.abort();
+    });
+  }, { once: true });
+})();
+</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -45,7 +79,7 @@
       <div class="section-head">
         <p class="eyebrow">From the community</p>
         <h1 class="display-1" id="videos-title">Made with <span class="brand-a">Coral</span><span class="brand-b">Flower</span></h1>
-        <p class="lead">Jams, reviews and sound tours by FM-1 players. Thank you for filming it.</p>
+        <p class="lead">Jams, reviews and sound tours by FM-1 players. Thank you for filming it!</p>
       </div>
       <div class="actions">
         <a class="btn btn--primary" href="#featured">Get featured</a>
@@ -85,16 +119,25 @@
       </div>
       <ol class="video-steps">
         <li><span class="video-steps__number" aria-hidden="true">01</span><h3 class="title">Film it</h3><p>A jam, a review, a cover, a Short. Any length, any language.</p></li>
-        <li><span class="video-steps__number" aria-hidden="true">02</span><h3 class="title">Tag it</h3><p>Post it on YouTube with #CoralFlower and @ficusficusov in the description.</p></li>
-        <li><span class="video-steps__number" aria-hidden="true">03</span><h3 class="title">Help us find it (optional)</h3><p>Leave the link in a comment under the newest FicusFicusov video. Making a Short? Pick a CoralFlower video as its related video.</p></li>
+        <li>
+          <span class="video-steps__number" aria-hidden="true">02</span><h3 class="title">Tag it</h3>
+          <p>Post it on YouTube with #CoralFlower and <a data-video-channel href="https://www.youtube.com/@ficusficusov" target="_blank" rel="noopener">@ficusficusov</a> in the description.</p>
+          <div class="video-step-actions">
+            <button type="button" class="btn btn--secondary btn--sm" data-video-copy="#CoralFlower" hidden><span aria-hidden="true">⧉</span><span>#CoralFlower</span></button>
+            <button type="button" class="btn btn--secondary btn--sm" data-video-copy="@ficusficusov" hidden><span aria-hidden="true">⧉</span><span>@ficusficusov</span></button>
+            <button type="button" class="btn btn--secondary btn--sm" data-video-copy="#CoralFlower @ficusficusov" hidden><span aria-hidden="true">⧉</span><span>Copy both</span></button>
+          </div>
+          <span class="caption" role="status" aria-live="polite" data-video-copy-status></span>
+        </li>
+        <li>
+          <span class="video-steps__number" aria-hidden="true">03</span><h3 class="title">Help us find it (optional)</h3>
+          <p>Leave the link in a comment under the newest FicusFicusov video. Making a Short? Pick a CoralFlower video as its related video.</p>
+          <div class="video-step-actions">
+            <a class="btn btn--secondary btn--sm" data-video-channel-videos href="https://www.youtube.com/@ficusficusov/videos" target="_blank" rel="noopener">Open FicusFicusov’s newest videos ↗</a>
+          </div>
+        </li>
       </ol>
-      <div class="stack video-featured-copy">
-        <p>We add videos here with a thank-you and a link to your channel. The most liked and watched go first.</p>
-        <div class="actions">
-          <button class="btn btn--primary" type="button" data-video-copy hidden>Copy #CoralFlower @ficusficusov</button>
-          <span class="caption" role="status" data-video-copy-status></span>
-        </div>
-      </div>
+      <p class="video-featured-copy">We add videos here with a thank-you and a link to your channel. The most liked and watched go first.</p>
       <div class="video-ideas stack">
         <h3 class="title">Not sure what to film?</h3>
         <ul>
