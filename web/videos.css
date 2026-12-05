@@ -26,6 +26,8 @@
 .video-card__motif { width: 48px; height: 48px; image-rendering: pixelated; }
 .video-section-links { margin-top: var(--space-m); }
 .video-strip .section-head { margin-bottom: var(--space-m); }
+/* Play page: the strip follows the emulator's buttons closely (the owner: a smaller gap) */
+.section.play:has(+ .video-strip) { padding-bottom: var(--space-l); }
 .video-strip .display-2 { font-size: var(--fs-xl); }
 .video-hero { padding-bottom: var(--space-xl); }
 .video-hero .section-head { max-width: 55rem; }
