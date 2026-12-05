@@ -21,13 +21,14 @@ NAMES = (
 FLASH_NAMES = (
     "flash_jedec", "flash_runtime", "flash_programs", "flash_slices", "flash_suspends",
     "max_flash_irq_off_us", "flash_over_budget", "flash_errors", "flash_boot_recoveries", "flash_fault",
+    "flash_failures_in_row", "flash_fallbacks_done", "flash_blocking",
 )
 
 
 def decode_flash(data):
-    if len(data) < 2 or data[0] != 1 or data[1] != len(FLASH_NAMES) or len(data) != 2 + 5 * data[1]:
+    if len(data) < 2 or data[0] != 1 or data[1] not in (10, len(FLASH_NAMES)) or len(data) != 2 + 5 * data[1]:
         raise BackupError("unrecognized CoralFlower flash diagnostic schema")
-    values = {name: bk_r32(data, 2 + 5 * i) for i, name in enumerate(FLASH_NAMES)}
+    values = {name: bk_r32(data, 2 + 5 * i) for i, name in enumerate(FLASH_NAMES[:data[1]])}
     if values["flash_fault"] & 0x80000000:
         values["flash_fault"] -= 0x100000000
     return values

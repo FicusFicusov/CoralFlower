@@ -470,11 +470,18 @@ static uint32_t crb_put(const uint8_t *a, uint32_t n)
     return 0;
 }
 
-/* 85 AUDIO STATS (read-only, every build): the audio's time and voices, for tools/cf_audio_stats.py, which names the
- * values in this order. Only the window's longest half restarts with each read */
+static uint32_t cf_main_loop_max_ms;
+static void cf_main_loop_elapsed(uint32_t start_ms)
+{
+    uint32_t elapsed = fm1_ms - start_ms;
+    if (elapsed > cf_main_loop_max_ms) cf_main_loop_max_ms = elapsed;
+}
+
+/* 85 AUDIO STATS: append fields without moving older counters. The audio and
+ * main-loop window maxima restart on each read; includes drawing and idle. */
 static void crb_audio_stats(void)
 {
-    uint32_t v[52], k = 0, i;
+    uint32_t v[53], k = 0, i;
     v[k++] = fm1_ms;
     v[k++] = felucca_dbg.halves;
     v[k++] = felucca_dbg.late;
@@ -512,8 +519,10 @@ static void crb_audio_stats(void)
         v[k++] = vl_seg_max[i];
         vl_seg_max[i] = 0;
     }
-    while (k < NELEM(v))
+    while (k < 52u)
         v[k++] = 0;
+    v[k++] = cf_main_loop_max_ms;
+    cf_main_loop_max_ms = 0;
     crb_b(1); crb_b(NELEM(v));
     for (i = 0; i < NELEM(v); i++) crb_u32(v[i]);
 }
@@ -524,7 +533,7 @@ static void crb_audio_stats(void)
 static void st_flash_snapshot(uint32_t *v);
 static void crb_flash_audio(void)
 {
-    uint32_t v[10];
+    uint32_t v[13];
     st_flash_snapshot(v);                  /* main-loop counters; no write, reset or save */
     crb_b(1); crb_b(NELEM(v));
     for (uint32_t i=0;i<NELEM(v);i++) crb_u32(v[i]);

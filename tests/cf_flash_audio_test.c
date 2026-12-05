@@ -12,6 +12,8 @@ static unsigned checks, failed;
 #define CHECK(c,m) do { checks++; if (!(c)) { failed++; if(failed<24)fprintf(stderr,"FAIL %s:%d %s\n",__FILE__,__LINE__,m); } } while(0)
 static void test_clock_advance(uint64_t end);
 #define FNOR_ADVANCE(t) test_clock_advance(t)
+#define FNOR_IRQ_SAVE test_irq_save
+#define FNOR_IRQ_RESTORE test_irq_restore
 #include "cf_flash_model.h"
 #define CF_USB_MOCK_CHECK(c,m) CHECK(c,m)
 #include "cf_usb_mock.h"
@@ -29,7 +31,7 @@ static void test_flash_wait(void);
 #define ST_ASYNC_WAIT() test_flash_wait()
 #include "../tools/emu/web/emu_web.c"
 
-static int sim_on, sim_irq_off, sim_audio, pcm_started, source_invalid;
+static int sim_on, sim_nor_only, sim_irq_off, sim_audio, pcm_started, source_invalid;
 static uint64_t next_sof,next_timer,next_audio,next_midi;
 static unsigned sim_base,rate,packets,missing,analog_late,midi_clocks;
 static unsigned render_us=2300,frames,ledger_n,ledger_r;
@@ -72,7 +74,7 @@ static uint32_t test_irq_save(void) { CHECK(!sim_irq_off,"storage is not called 
 static void test_irq_restore(uint32_t f) { (void)f;CHECK(!fnor.busy,"SFC/IRQ restored only with readable flash");sim_irq_off=0;test_clock_advance(fnor.ticks); }
 static uint32_t test_ticks(void) { fnor_advance(24);return (uint32_t)fnor.ticks; }
 static int fl_read_slice_ram(uint32_t off,void *dst,uint32_t n) {
-    CHECK(!fnor.busy&&!fnor.suspended,"main-loop data reads never overlap write");
+    CHECK(!fnor.busy,"main-loop data reads require suspended or ready NOR");
     if(off>sizeof emu_flash||n>sizeof emu_flash-off)return -8;
     return fls_read_bytes(off,dst,n);
 }
@@ -91,6 +93,7 @@ static int fl_read_slice_ram(uint32_t off,void *dst,uint32_t n) {
 #define st_prog hw_st_prog
 #define st_erase hw_st_erase
 #define ST_FLASH_PUMP() cf_flash_input()
+#define ST_FLASH_SILENT() (!cfs_sounding())
 #define st_io_begin hw_st_io_begin
 #define st_io_poll hw_st_io_poll
 #define st_io_result hw_st_io_result
@@ -111,12 +114,12 @@ static int fl_read_slice_ram(uint32_t off,void *dst,uint32_t n) {
 
 static int test_immediate_result;
 static int st_io_begin(uint32_t off, const uint8_t *src, uint32_t n) {
-    if(sim_on)return hw_st_io_begin(off,src,n);
+    if(sim_on || sim_nor_only)return hw_st_io_begin(off,src,n);
     test_immediate_result=n?test_flash_program(off,src,n):test_flash_erase(off);
     return test_immediate_result;
 }
-static int st_io_poll(void) { return sim_on?hw_st_io_poll():test_immediate_result; }
-static void test_flash_wait(void) { if(sim_on)(void)st_io_finish(); }
+static int st_io_poll(void) { return (sim_on || sim_nor_only)?hw_st_io_poll():test_immediate_result; }
+static void test_flash_wait(void) { if(sim_on || sim_nor_only)(void)st_io_finish(); }
 
 #ifdef CF_FLASH_LEGACY
 /* Extracted unchanged fl_wait_ready/fl_prog_ram/fl_erase4k_ram from rc3. */
@@ -138,7 +141,7 @@ static void fl_addr(uint32_t a) { fls_tx(a>>16);fls_tx(a>>8);fls_tx(a); }
 #endif
 
 static int test_flash_erase(uint32_t off) {
-    if(!sim_on) { memset(emu_flash+off,255,4096);emu_flash_sync(off,4096);return 0; }
+    if(!sim_on && !sim_nor_only) { memset(emu_flash+off,255,4096);emu_flash_sync(off,4096);return 0; }
 #ifdef CF_FLASH_LEGACY
     uint32_t took,f=test_irq_save();int rc=fl_erase4k_ram(off,&took);test_irq_restore(f);return rc;
 #else
@@ -146,11 +149,11 @@ static int test_flash_erase(uint32_t off) {
 #endif
 }
 static int test_flash_read(uint32_t off,void *dst,uint32_t n) {
-    if(!sim_on) { memcpy(dst,emu_flash+off,n);return 0; }
+    if(!sim_on && !sim_nor_only) { memcpy(dst,emu_flash+off,n);return 0; }
     return hw_st_read(off,dst,n);
 }
 static int test_flash_program(uint32_t off,const void *src,uint32_t n) {
-    if(!sim_on) { for(unsigned i=0;i<n;i++)emu_flash[off+i]&=((const uint8_t*)src)[i];emu_flash_sync(off,n);return 0; }
+    if(!sim_on && !sim_nor_only) { for(unsigned i=0;i<n;i++)emu_flash[off+i]&=((const uint8_t*)src)[i];emu_flash_sync(off,n);return 0; }
 #ifdef CF_FLASH_LEGACY
     uint32_t took,f=test_irq_save();int rc=fl_prog_ram(off,src,n,&took);test_irq_restore(f);return rc;
 #else
@@ -303,7 +306,7 @@ int main(int argc,char **argv) {
     CHECK(cfa_k.n>0&&!cfm.running,"manual ARP sounds during Clock In pause");
     wave=fopen(argv[4],"wb");if(!wave)return 3;wav_header(0);
     fnor_reset(emu_flash,chip,1);fnor.byte_us=argc==6?atoi(argv[5]):2;
-    memset(&st_flash,0,sizeof st_flash);st_flash.jedec=chip?0xB36014u:0x856014u;hw_flash_ok=st_runtime=1;
+    memset(&st_flash,0,sizeof st_flash);st_flash_identify(chip?0xB36014u:0x856014u);st_runtime=1;
     sim_base=fm1_ms*1000;next_sof=24000;next_timer=2400;next_audio=128u*544u;next_midi=500000;
     cf_usb_mock_attach(ep0buf);usb.up=usb.config=1;usb_cdc_on=0;
     ua_reset();ua_cfg_build();ua_rate_set(rate);ua_set_interface(UA_IF_CAP,1);ua_service();sim_on=1;
@@ -366,7 +369,7 @@ int main(int argc,char **argv) {
     CHECK(!cfm.running&&!sqp.on&&!dmp.on,"clock without transport cannot start stored playback");
     unsigned commands=fnor.commands,packets_before=ua.tx_packets;
     const uint8_t query[]={0x7d,0x46,0x4c,CRB_FLASH_AUDIO};
-    CHECK(crb_handle(query,sizeof query)&&crb_n==58&&CRB_OUT[5]==1&&CRB_OUT[6]==10,"flash diagnostic schema is returned");
+    CHECK(crb_handle(query,sizeof query)&&crb_n==73&&CRB_OUT[5]==1&&CRB_OUT[6]==13,"flash diagnostic schema is returned");
     CHECK(fnor.commands==commands&&ua.tx_packets==packets_before,"flash diagnostic is read-only");
     char stats_path[1024];snprintf(stats_path,sizeof stats_path,"%s.flash-stats",argv[4]);
     FILE *stats=fopen(stats_path,"wb");CHECK(stats!=NULL,"diagnostic evidence opens");

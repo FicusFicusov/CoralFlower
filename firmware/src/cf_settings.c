@@ -52,10 +52,11 @@ static uint8_t cfs_tidy;                  /* the flash is tidy (storage.c st_tid
 
 static uint8_t cfs_background_tidy;
 static void cfs_background_done(int rc);
-/* while the audio plays: the cooperative writer suspends an erase, the blocking one (8.0.1, as 0.7.1) waits for
- * silence, so a write that needs an erase is refused now and retried a second later */
+/* Re-evaluate on every submission: UCUN may have switched to the blocking
+ * writer since the previous save. A queued erase is gated by the driver too. */
 #ifdef CF_FLASH_COOP
-#define CFS_PLAY_HOW 0u
+static uint8_t st_coop_allowed;            /* driver state; also declared before it in host fixtures */
+#define CFS_PLAY_HOW (st_coop_allowed ? 0u : ST_NOERASE)
 #else
 #define CFS_PLAY_HOW ST_NOERASE
 #endif
@@ -497,11 +498,13 @@ static void cfs_background_done(int rc)
             CFD_EVENT(CFD_MAIN, CFD_SAVE_END, (uint32_t)rc & 65535u,
                       ((const cf_rec_t *)st_async.data)->check, cfs_saved);
         if (rc < 0) cfs_retry_ms = now + 1000u;
+        else if (cfs_background_tidy && rc == 1) cfs_tidy = 1;
         else if (!cfs_background_tidy) {
             cfs_saved = ((const cf_rec_t *)st_async.data)->check; cfs_tidy = 0;
         }
     } else if (obj == OBJ_CFPSND) {
         if (rc < 0) cfps_retry_ms = now + 1000u;
+        else if (cfs_background_tidy && rc == 1) cfps_tidy = 1;
         else if (!cfs_background_tidy) {
             cfps_saved = ((const cfps_rec_t *)st_async.data)->check; cfps_tidy = 0;
         }
@@ -513,7 +516,8 @@ static void cfs_background_done(int rc)
                 cfk_st[st].edited = 0;
                 if (!((const cfk_rec_t *)st_async.data)->edited) cfk_st[st].drop = 1;
             }
-        } else if (!cfs_background_tidy) {
+        } else if (cfs_background_tidy && rc == 1) cfk_st[st].tidy = 1;
+        else if (!cfs_background_tidy) {
             cfk_st[st].saved = ((const cfk_rec_t *)st_async.data)->check;
             cfk_st[st].tidy = 0;                  /* preserve any later drop */
         }

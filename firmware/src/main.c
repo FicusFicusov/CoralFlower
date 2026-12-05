@@ -457,6 +457,9 @@ static void fm1_main(void)
             ed_service();                       /* editor replies without waiting for the next frame */
 #endif
         }
+#ifdef CF_UNIT
+        cf_main_loop_elapsed(m);
+#endif
     }
 }
 

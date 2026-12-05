@@ -90,8 +90,8 @@ static void sq_hint_once(uint32_t bit);
 #define SQ_ST(p) sq_steps((p), squ.trk, squ.bar)    /* the frame's bar's steps in the open track */
 #define SQ_SU(p) (SQ_U / SQ_ST(p))               /* .. a step's time there (1/24 of a beat) */
 /* ------------------------------------------------------------- flash --- */
-/* the patterns and the song in flash, seven objects of sq_st, written once a change has rested and nothing sounds
- * (an erase stops the audio ~45 ms: never while the sequencer plays), only the objects that changed */
+/* Patterns and song: seven A/B objects, one immutable chunk per background job.
+ * Only changed chunks are written; explicit backup and boot migration may wait. */
 #define SQ_CHUNK 3840u
 #define SQ_NCHUNK 7u
 static uint32_t sq_chunk_obj(uint32_t k) { return k < 6u ? OBJ_CFSEQ0 + k : OBJ_CFSEQ6; }
@@ -280,7 +280,7 @@ static void sq_load(void)                        /* power-on */
         sq_saved[k] = ok && ((got >> k) & 1u) && sq_saved[k] == h ? h : ~h;
     }
 }
-#ifdef CF_FLASH_COOP
+#if defined(CF_FLASH_COOP) || defined(ST_ASYNC)
 /* Note pumping can edit the current drum pattern or append to the song. It
  * cannot navigate to another pattern (buttons/encoders are not pumped). Keep
  * those two mutable pieces stable for this save, without copying all patterns.
@@ -289,6 +289,7 @@ static struct {
     sq_pat_t pat;
     sq_song_t song;
     uint8_t chunk[SQ_CHUNK];
+    uint32_t hash, index;
 } sq_save_view __attribute__((section(".pool"), aligned(4)));
 static void sq_save_overlay(uint32_t off, uint32_t len, uint32_t at, const void *src, uint32_t n)
 {
@@ -300,6 +301,7 @@ static void sq_save_write(void)                  /* the objects that changed, no
 {
     uint32_t k, now = cu.now;
     int err = 0;
+    st_async_drain();                          /* release the borrowed chunk before reusing it */
     sq_st.magic = SQ_MAGIC;
     sq_st.size = sizeof sq_st;
     sq_st.check = cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song));
@@ -334,13 +336,39 @@ static void sq_save_write(void)                  /* the objects that changed, no
 #endif
     sq_retry_ms = err ? now + 1000u : 0u;        /* (a flash error: once more a second later) */
 }
-static void sq_save_poll(void)                   /* every frame */
+static void sq_save_done(int rc)
 {
-    uint32_t now = cu.now;
-    if (!sq_dirty || cr_safe || cfs_restore_lock || !cu.booted || now - sq_changed_ms < CF_SET_QUIET_MS || cf_sn.sq_on ||
-        now - cfs_sound_ms < CF_SET_SILENT_MS || (sq_retry_ms && (int32_t)(now - sq_retry_ms) < 0))
+    if (rc < 0) sq_retry_ms = fm1_ms + 1000u;
+    else sq_saved[sq_save_view.index] = sq_save_view.hash;
+    /* Other chunks, or edits made after the snapshot, still need a pass. */
+    sq_dirty = 1;
+}
+static void sq_save_poll(void)                   /* every frame, never waits for flash */
+{
+    uint32_t now = cu.now, k;
+    if (!sq_dirty || cr_safe || cfs_restore_lock || !cu.booted || st_async_busy() ||
+        now - sq_changed_ms < CF_SET_QUIET_MS ||
+        (sq_retry_ms && (int32_t)(now - sq_retry_ms) < 0))
         return;
-    sq_save_write();
+    sq_st.magic = SQ_MAGIC;
+    sq_st.size = sizeof sq_st;
+    sq_st.check = cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song));
+    for (k = 0; k < SQ_NCHUNK && sq_chunk_len(k); k++) {
+        uint32_t n = sq_chunk_len(k);
+        const uint8_t *src = (const uint8_t *)&sq_st + k * SQ_CHUNK;
+        uint32_t h = cfs_fnv(src, n);
+        if (h == sq_saved[k]) continue;
+        memcpy(sq_save_view.chunk, src, n);
+        sq_save_view.hash = h; sq_save_view.index = k;
+        if (st_async_put_ref(sq_chunk_obj(k), sq_save_view.chunk, n,
+                            ST_ROLL | (now - cfs_sound_ms >= CF_SET_SILENT_MS ? 0u : CFS_PLAY_HOW),
+                            sq_save_done) < 0)
+            sq_retry_ms = now + 1000u;
+        else sq_retry_ms = 0;
+        return;
+    }
+    sq_dirty = 0;
+    sq_retry_ms = 0;
 }
 
 /* where the keys' chords sound: the LAYER's part while the LAYER is open, else the chord part */

@@ -119,7 +119,7 @@ jobs:
           cc -std=gnu11 -O1 -g -w -fsanitize=address,undefined -DEMU_WEB -DCF_EVENT_DIAG=1 \
              -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src tests/cf_settings_async_test.c \
              -o build/host/cf_settings_async_test -lm
-          for chip in 0 1 restart restart-rom; do build/host/cf_settings_async_test "$chip"; done
+          for chip in 0 1 restart restart-rom restart-ucun restart-rom-ucun; do build/host/cf_settings_async_test "$chip"; done
           cc -std=gnu11 -O1 -w -DEMU_WEB -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src \
              tests/cf_reset_report_test.c -o build/host/cf_reset_report_test -lm
           build/host/cf_reset_report_test build/host/reset-report.syx
@@ -147,7 +147,7 @@ jobs:
           build/host/cf_backup_test
           cc -std=gnu11 -O1 -w -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src -DEMU_WEB \
              -o build/host/cf_ui_gestures_test tests/cf_ui_gestures_test.c
-          for scenario in copy-other copy-same copy-empty copy-cancel-play copy-cancel-rec sel-bars sel-position sel-drum ten-patterns migration migration-mutes migration-muted; do
+          for scenario in copy-other copy-same copy-empty copy-cancel-play copy-cancel-rec sel-bars sel-position sel-drum ten-patterns migration migration-mutes migration-muted background-save; do
             build/host/cf_ui_gestures_test "$scenario"
           done
           cc -std=c99 -O2 -Wall -Wextra -Wno-unused-function -Wno-int-to-pointer-cast \

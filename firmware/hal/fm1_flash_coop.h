@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
 /* CoralFlower app only. Loader/OTA entry points in fm1_flash.h stay unchanged.
- * Storage calls are synchronous in the main loop; audio/input/USB IRQs and
- * the bounded musical-input pump run during suspensions. Code/tables are below the storage window,
+ * Background storage advances from the main loop; explicit flushes may wait.
+ * Audio/input/USB IRQs and the bounded input pump run during suspensions. Code/tables are below the storage window,
  * their mutable data and DMA buffers are RAM. No nested storage operation. */
 #pragma once
 
