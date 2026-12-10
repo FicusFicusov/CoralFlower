@@ -1,6 +1,18 @@
 {
  "releases": [
   {
+   "version": "8.0.2",
+   "tag": "v8.0.2",
+   "sha256": "73aa165f10e0340b53fe6d8b5b656b6e68ade46610bf0ef86aaabf9e91e594e1",
+   "pkg": "coralflower-8.0.2.fwsc",
+   "date": "2026-12-10",
+   "title": "Your patterns survive a power-off while saving",
+   "notes": [
+    "Switch off whenever you like: your patterns stay. Before, if the FM-1 went off while Autosave was writing a pattern, every pattern and the song could show up empty at the next power-on, although they were still in its memory. Now the FM-1 reads back everything that was saved. At most, the last change you made is lost.",
+    "Patterns that vanished this way come back. If your patterns showed up empty after a power-off, and you have not changed any pattern since, install 8.0.2: they reappear at the next power-on."
+   ]
+  },
+  {
    "version": "8.0.1",
    "tag": "v8.0.1",
    "sha256": "ba1fdd6af8a47e32cef72477a1bfbdced3396002b59b4b9347bda98bca6597ab",
