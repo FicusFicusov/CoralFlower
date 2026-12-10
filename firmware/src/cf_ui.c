@@ -1106,8 +1106,12 @@ static void ui_button(uint32_t b)
     case B_ARP: ui_open(SCR_ARP); break;         /* (its ON/OFF is K1 there, as an effect's: the owner's) */
     case B_SEQ:                                  /* METRONOME, again the SEQUENCER (or the drum machine: the METRONOME's
                                                   * carousel), again HOME */
-        if (cu.scr == SCR_SEQ)
+        if (cu.scr == SCR_SEQ) {
+            if (!dm_seq_to && cf_sn.sq_on)       /* (the SEQUENCER opens on what plays, its playhead running: the owner,
+                                                  * 2026-12-10, I played and another pattern opened) */
+                squ.pat = (uint8_t)(cf_sn.sq_song ? SQ_SONGPG : cf_sn.sq_pat % SQ_NPAT);
             ui_open(dm_seq_to ? SCR_DRUM : SCR_SQ);
+        }
         else
             ui_open(sq_screen(cu.scr) || cu.scr == SCR_DRUM ? SCR_HOME : SCR_SEQ);
         break;
@@ -1982,6 +1986,11 @@ static void cf_ui_init(void)
         sq_from_loop();                          /* (a loop kept by 0.3.1 or before, or restored: a pattern now) */
         dm_load();                               /* (the drum machine's settings: in the loop's object, after it) */
         sq_resume();                             /* (what PLAY on HOME played before the power-off) */
+        if (sqk.song && sq_st.song.n)            /* .. and the SEQUENCER opens on it, not on A (which then became
+                                                  * what PLAY plays: the owner, 2026-12-10) */
+            squ.pat = SQ_SONGPG;
+        else if (sqk.last < SQ_NPAT)
+            squ.pat = sqk.last;
     } else {
         sq_defaults();
     }
