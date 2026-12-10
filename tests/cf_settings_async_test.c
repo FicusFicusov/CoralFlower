@@ -359,6 +359,8 @@ static void legacy_loop_shared_chunk(void)
     printf("POOL SHARING loop=%zu chunk=%zu save_view=%zu checks=%u failures=%u\n",
            sizeof legacy, sizeof sq_save_view.chunk, sizeof sq_save_view, checks, failed);
 }
+#include "cf_seq_recovery_test.c"
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
@@ -396,6 +398,7 @@ int main(int argc, char **argv)
           "AUDIO STATS appends the measured main-loop maximum");
     CHECK(cf_main_loop_max_ms==0,"reading AUDIO STATS resets its main-loop window");
     background_power_cuts(chip);
+    seq_recovery_tests(chip);
     printf("SETTINGS ASYNC chip=%u checks=%u failures=%u\n", chip, checks, failed);
     fclose(wave); return failed ? 1 : 0;
 }
