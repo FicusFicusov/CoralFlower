@@ -12,6 +12,7 @@ the FM-1 restarts and the installed identity is checked.
   fm1_install.py PACKAGE.fwsc [--port NAME] [--yes] [--force]
   fm1_install.py FM-1.fwsc            (the official V15 file: back to the stock firmware)
   fm1_install.py --info [--port NAME]
+  fm1_install.py --usb-host-report    (CoralFlower: keyboard searches since power-on; return OTG to Off first)
   fm1_install.py --debug              (ChoralRoot: the device's diagnostic counters, read-only; docs/USB-AUDIO.md)
   fm1_install.py --rescan-midi        (macOS: CoreMIDI rescans its devices, as "Rescan MIDI" in Audio MIDI Setup's
                                        MIDI Studio: for an FM-1 that is on USB while its MIDI port stays offline
@@ -916,6 +917,7 @@ BK_SELECT = 76                                    # a part to an engine and pool
 BK_STUB = 77                                      # a request to the boot stub and a restart (cr_backup.c crb_stub), --stub
 BK_PEAK = 78                                      # read-only: the audio ISR's worst cases since the last read (crb_peak), --debug
 BK_USB = 79                                       # read-only: ChoralRoot In's rate and its 48 kHz counters (crb_usb), --debug
+BK_USB_HOST_REPORT = 87                           # read-only: CoralFlower USB keyboard searches since power-on
 STUB_RC = {1: "bad request", 3: "busy: close EDIT / SAVE on the FM-1, stop recording the loop",
            127: "no boot stub of version 2 or later on this firmware"}
 SELECT_RC = {1: "bad part or engine", 2: "bad pool position", 3: "busy: close EDIT / SAVE on the FM-1"}
@@ -1007,6 +1009,73 @@ def bk_unpack(a, size):
     if i != len(a):
         raise BackupError("trailing bytes in a reply")
     return bytes(out)
+
+
+USB_HOST_STATUS = ("No status yet", "Host on", "Host off", "Keyboard connected", "No MIDI input",
+                   "Unsupported speed", "Keyboard unplugged", "No device pull-up", "No USB response",
+                   "Hub has no supported device", "Hub has no MIDI input")
+USB_HOST_PORT = {"-": "empty", "L": "low speed skipped", "U": "unsupported high speed",
+                 "R": "reset did not complete", "E": "not powered/enabled or overcurrent",
+                 "X": "status unreadable", "D": "no device reply",
+                 "A": "address request failed", "C": "configuration header failed",
+                 "W": "configuration read failed", "N": "device has no MIDI input",
+                 "S": "configuration or interface selection failed", "H": "hub",
+                 "Q": "hub descriptor or power request failed", "K": "MIDI input found"}
+
+
+def decode_usb_host_report(reply):
+    """87 USB HOST REPORT: schema, raw byte count, pack7 snapshot; reject partial replies."""
+    if any(not isinstance(b, int) or not 0 <= b < 128 for b in reply):
+        raise BackupError("invalid byte in USB host report")
+    if len(reply) < 3 or reply[0] != 1 or (reply[1] | reply[2] << 7) != 186:
+        raise BackupError("unsupported or incomplete USB host report")
+    raw = bk_unpack(reply[3:], 186)
+    if raw[0] != 1 or raw[1] & ~3:
+        raise BackupError("unsupported USB host report data")
+
+    def string(start):
+        value = raw[start:start + 64].split(b"\0", 1)[0]
+        if any(b < 32 or b > 126 for b in value):
+            raise BackupError("invalid search text in USB host report")
+        return value.decode("ascii")
+
+    return {"line_seen": bool(raw[1] & 1), "midi_found": bool(raw[1] & 2), "status": raw[2],
+            "classes": tuple(raw[3:6]), "searches": int.from_bytes(raw[6:10], "little"),
+            "answered": int.from_bytes(raw[10:14], "little"),
+            "low_speed": int.from_bytes(raw[14:18], "little"),
+            "timeouts": int.from_bytes(raw[18:22], "little"),
+            "hubs_found": int.from_bytes(raw[22:26], "little"),
+            "hub_ports": tuple(raw[26:28]), "ports": (raw[28:43], raw[43:58]),
+            "latest": string(58), "previous": string(122)}
+
+
+def print_usb_host_report(report, out):
+    """Plain English, including empty or incomplete searches; nothing is cleared by reading."""
+    yesno = lambda value: "yes" if value else "no"
+    print("USB host report since power-on", file=out)
+    print(f"Searches: {report['searches']}", file=out)
+    print(f"Device pull-up seen on root port: {yesno(report['line_seen'])}", file=out)
+    print(f"Devices that answered: {report['answered']} (includes repeat attempts)", file=out)
+    print("Last device / interface class / subclass: " +
+          " / ".join(f"0x{value:02X}" for value in report["classes"]), file=out)
+    print(f"MIDI input found: {yesno(report['midi_found'])}", file=out)
+    status = report["status"]
+    print("Last status: " + (USB_HOST_STATUS[status] if status < len(USB_HOST_STATUS) else f"unknown ({status})"),
+          file=out)
+    print(f"Low-speed devices skipped: {report['low_speed']} (includes repeat attempts)", file=out)
+    print(f"Timeouts: {report['timeouts']}", file=out)
+    print(f"Hubs found: {report['hubs_found']} (includes repeat attempts)", file=out)
+    for level, count in enumerate(report["hub_ports"]):
+        if not count:
+            continue
+        limit = " (only ports 1-15 scanned)" if count > 15 else ""
+        print(f"Last hub at level {level + 1}: {count} ports{limit}", file=out)
+        for port in range(min(count, 15)):
+            code = report["ports"][level][port]
+            meaning = "not checked" if not code else USB_HOST_PORT.get(chr(code), f"unknown result ({code})")
+            print(f"  Port {port + 1}: {meaning}", file=out)
+    print(f"Latest search: {report['latest'] or '(none)'}", file=out)
+    print(f"Previous search: {report['previous'] or '(none)'}", file=out)
 
 
 def bk_crc(b):
@@ -2417,6 +2486,24 @@ def run_stub(up, what, out):
 
 def run(a, backend, out, ask):
     up = Updater(backend, a.port)
+    if getattr(a, "usb_host_report", False):
+        dev = up.find()
+        if not dev or dev.id.loader:
+            if dev:
+                dev.link.close()
+            raise InstallError("notfound", "USB host report needs the running FM-1 in computer USB mode. "
+                               "Set GLO > OTG > K1 OTG to Off and reconnect the computer without powering off.")
+        try:
+            try:
+                reply = BackupLink(dev.link).request(BK_USB_HOST_REPORT, [], 1.5)
+            except BackupError as error:
+                raise BackupError("The FM-1 did not return a USB host report; this firmware may not support "
+                                  "command 87.") from error
+            report = decode_usb_host_report(reply)
+        finally:
+            dev.link.close()
+        print_usb_host_report(report, out)
+        return 0
     if getattr(a, "rescan_midi", False):
         why = up.rescan()
         if why:
@@ -2572,6 +2659,9 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("package", nargs="?", help="Felucca package (.fwsc)")
     ap.add_argument("--info", action="store_true", help="print the identity of the connected FM-1")
+    ap.add_argument("--usb-host-report", action="store_true",
+                    help="print CoralFlower's USB keyboard searches since power-on (read-only; OTG Off, "
+                         "then reconnect the computer without powering off)")
     ap.add_argument("--debug", action="store_true", help="print ChoralRoot's diagnostic counters (read-only)")
     ap.add_argument("--select", nargs=3, type=int, metavar=("PART", "ENGINE", "POS"),
                     help="ChoralRoot: part 0 (chord) / 1 (bass) to ENGINE's pool position POS (0 INIT, 1.. the factory "
@@ -2612,6 +2702,9 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
     ap.add_argument("--delete-sound", metavar="N", help="empty slot N (asks; --yes does not)")
     a = ap.parse_args(argv)
     ops = sound_op(a)
+    if a.usb_host_report and (a.rescan_midi or a.stub or a.select or a.screen or a.debug or a.info or
+                             a.package or a.backup or a.restore or ops):
+        ap.error("--usb-host-report goes alone (with --port)")
     if len(ops) > 1:
         ap.error(f"{' and '.join(ops)}: one sound operation at a time")
     if ops and (a.package or a.info or a.backup or a.restore):
@@ -2647,7 +2740,7 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
     if a.rescan_midi and (a.stub or a.select or a.screen or a.debug or a.info or a.package or a.backup or a.restore
                           or ops):
         ap.error("--rescan-midi goes alone")
-    if not (a.rescan_midi or a.stub or a.select or a.screen or a.debug or a.info or a.package or a.backup or a.restore
+    if not (a.usb_host_report or a.rescan_midi or a.stub or a.select or a.screen or a.debug or a.info or a.package or a.backup or a.restore
             or ops):
         ap.error("give a PACKAGE.fwsc, --backup FILE, --restore FILE, --info, --sounds, --screen off|on or --select")
     try:

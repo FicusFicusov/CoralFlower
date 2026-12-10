@@ -144,6 +144,7 @@ static void ua_hw_stop(void)
     ua_frame_valid = ua_paused = 0;
     ua_tx_bytes = ua_tx_slot = 0;
     sie_wr(S_INDEX, 2);
+    if (usb.timeouts) return;                  /* Host switching must stop at the first dead SIE wait. */
     sie_wr(S_TXCSR1, 0x48);
 }
 

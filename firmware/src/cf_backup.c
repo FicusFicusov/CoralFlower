@@ -14,6 +14,7 @@
  *   81 FLASH AUDIO -> schema 1, count, count x u32 (read-only)
  *   82 EVENT TRACE [lane, offset u32] -> schema 1, lane, metadata count, metadata u32[], event count, events
  *   86 RESET REPORT -> schema 1, count, count x u32 (read-only; tools/cf_reset_report.py)
+ *   87 USB HOST REPORT -> schema 1, byte count u14, pack7 bytes (read-only; fm1_install.py --usb-host-report)
  *
  * Objects. Those CoralFlower shares with ChoralRoot keep ChoralRoot's ids and formats (the sounds: a ChoralRoot backup's
  * sounds restore here, and back): 6, 7 the user sound banks (upreset.c, 2 x 16 records), 8 the FM6 patch bank
@@ -40,7 +41,7 @@
 #define CRB_HDR1 0x46u
 #define CRB_HDR2 0x4Cu
 enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84,
-       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86 };
+       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86, CRB_USB_HOST_REPORT = 87 };
 #define CRB_VA 9u
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
@@ -595,6 +596,24 @@ static void crb_reset_report(void)
         crb_u32(fields[i]);
 }
 
+/* Searches survive Host Off, so a computer can read them without a reboot.
+ * Use the existing reply scratch; no flash write or counter reset. */
+static void crb_usb_host_report(void)
+{
+    uint32_t n;
+#if CR_USB_HOST
+    n = uh_report(CRB_DATA);
+#else
+    n = 186u;
+    memset(CRB_DATA, 0, n);
+    CRB_DATA[0] = 1;
+#endif
+    crb_b(1);
+    crb_b(n & 127u);
+    crb_b(n >> 7);
+    crb_pack(CRB_DATA, n);
+}
+
 /* ------------------------------------------------------------------ the dispatcher --- */
 #if CF_EVENT_DIAG
 /* Read only: no arming/clearing, flash traffic or control injection. All main
@@ -798,6 +817,10 @@ static int crb_handle(const uint8_t *f, uint32_t n)
     case CRB_RESET_REPORT:
         if (na) return 0;
         crb_reset_report();
+        break;
+    case CRB_USB_HOST_REPORT:
+        if (na) return 0;
+        crb_usb_host_report();
         break;
 #if CF_EVENT_DIAG
     case CRB_RENDER_STATS:

@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
-/* Main-loop USB role policy. Enumeration uses EP0 waits; it must never delay
- * musical UI events. The active receive endpoint is serviced by TIMER5. */
-static uint32_t cf_uh_buttons;
+/* Main-loop USB role policy. Discovery advances without waiting for music or
+ * panel input. The active receive endpoint is serviced by TIMER5. */
 #if !CR_USB_HOST
 static uint8_t cf_uh_want;       /* UI preview only; no USB Host in the emulator */
 #endif
@@ -58,7 +57,7 @@ static int cf_usb_host_controls_pending(void)
 
 static int cf_usb_host_busy(void)
 {
-    /* Live audio state: MIDI Start/TRS notes may arrive during an EP0 wait. */
+    /* Storage idle policy also uses this observation; discovery does not. */
     return !cu.booted || sqp.on || dmp.on || cfm.running || cfc.out.sounding ||
            cr_mheld[0] || cr_mheld[1] || fm1_in.notes || mi_r != mi_w ||
            cf_xq_r != cf_xq_w || cf_evq_r != cf_evq_w || cf_usb_host_controls_pending();
@@ -66,19 +65,14 @@ static int cf_usb_host_busy(void)
 
 static int cf_usb_host_abort(void)
 {
-    return !cf_usb_host_wanted() || cf_usb_host_busy() || fm1_in.buttons != cf_uh_buttons;
+    return !cf_usb_host_wanted();
 }
 
 static void cf_usb_host_task(uint32_t now)
 {
 #if CR_USB_HOST
     if (!uh.role) return; /* Host Off: no musical-state scan. */
-    /* Off and fault cleanup never enumerate. Only discovery needs silence.
-     * A new physical press cancels a wait, letting main process PLAY/HOME. */
-    if ((!uh.want && uh.on) || uh.fault || !cf_usb_host_busy()) {
-        cf_uh_buttons = fm1_in.buttons;
-        uh_task(now);
-    }
+    uh_task(now);
 #else
     (void)now;
 #endif
@@ -89,7 +83,6 @@ static const char *cf_usb_host_status(void)
     if (!cf_usb_host_wanted()) return "Computer USB";
 #if CR_USB_HOST
     if (uh.run) return "Keyboard connected";
-    if (cf_usb_host_busy()) return "Stop to connect";
     switch (uh.msg) {
     case UH_MSG_LOW: return "Unsupported speed";
     case UH_MSG_NOMIDI: case UH_MSG_HUB_NOMIDI: return "No MIDI input";

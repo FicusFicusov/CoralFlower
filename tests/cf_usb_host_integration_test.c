@@ -7,6 +7,39 @@
 #include "../tools/emu/web/emu_web.c"
 #include <assert.h>
 
+/* Reuse the SIE fixture with the real UI/audio state and production policy. */
+static int active_host_abort(void);
+#define USB_HOST_EMBEDDED 1
+#include "usb_host_test.c"
+#define cf_usb_host_wanted active_host_wanted
+#define cf_usb_host_connected active_host_connected
+#define cf_usb_host_events active_host_events
+#define cf_usb_host_set active_host_set
+#define cf_usb_host_controls_pending active_host_controls_pending
+#define cf_usb_host_busy active_host_busy
+#define cf_usb_host_abort active_host_abort
+#define cf_usb_host_task active_host_task
+#define cf_usb_host_status active_host_status
+#define cf_uh_buttons active_host_buttons
+#include "../firmware/src/cf_usb_host.c"
+#undef cf_usb_host_wanted
+#undef cf_usb_host_connected
+#undef cf_usb_host_events
+#undef cf_usb_host_set
+#undef cf_usb_host_controls_pending
+#undef cf_usb_host_busy
+#undef cf_usb_host_abort
+#undef cf_usb_host_task
+#undef cf_usb_host_status
+#undef cf_uh_buttons
+
+static void active_step(void)
+{
+    uint32_t before = fm1_ms, us = model_us;
+    active_host_task(fm1_ms);
+    assert((fm1_ms - before) * 1000u + model_us - us < 2000u);
+}
+
 static void button(uint32_t b)
 {
     web_buttons(1u << b); web_step(25);
@@ -153,20 +186,38 @@ int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
         assert(!cu.xroots && !cu.xkeys);
         puts("PASS roots/keys detach: overlapping TRS pitch, queued USB/TRS events and final releases");
     } else if (!strcmp(argv[1], "gates")) {
-        cf_usb_host_set(1); cf_uh_buttons = fm1_in.buttons;
-        assert(!cf_usb_host_busy() && !cf_usb_host_abort());
-        sqp.on = 1; assert(cf_usb_host_abort()); sqp.on = 0;
-        dmp.on = 1; assert(cf_usb_host_abort()); dmp.on = 0;
-        cfm.running = 1; assert(cf_usb_host_abort()); cfm.running = 0;
-        fm1_in.notes = 1; assert(cf_usb_host_abort()); fm1_in.notes = 0;
-        fm1_in.buttons ^= 1; assert(cf_usb_host_abort()); fm1_in.buttons ^= 1;
-        host_enc[panel.enc[EN_K1]] = -1;
-        assert(cf_usb_host_abort() && host_enc[panel.enc[EN_K1]] == -1);
-        assert(panel_enc(EN_K1) != 0);            /* abort did not eat the knob action */
-        assert(!cf_usb_host_abort());
-        input(0x90, 60, 100, 2); assert(cf_usb_host_abort());
-        cf_usb_host_set(0); assert(cf_usb_host_abort());
-        puts("PASS discovery gate: transport, keys/buttons/encoders and pending external notes");
+        model_connect(HUB);
+        usb.config = usb.up = 0;
+        active_host_set(1);
+        /* A pattern, drums and clock keep playing throughout enumeration. */
+        sqp.on = dmp.on = cfm.running = 1;
+        active_step();
+        assert(uh.on && !uh.run);
+        uint32_t presses = 0, turns = 0;
+        for (uint32_t k = 0; k < 5000 && !uh.run; k++) {
+            fm1_ms += 1;
+            cf_audio_block(48);                       /* render-side transport continues during discovery */
+            if (!(k % 21u)) assert(midi_enqueue(0x0000f80fu, 2));
+            host_notes = fm1_in.notes = (k & 1u) ? 1u : 0u;
+            host_pressed = (k & 1u) ? 1u : 0u;
+            fm1_in.buttons ^= 1u;
+            host_enc[panel.enc[EN_K1]] = (k & 1u) ? 1 : -1;
+            assert(!active_host_abort());
+            active_step();
+            assert(host_enc[panel.enc[EN_K1]] == ((k & 1u) ? 1 : -1));
+            assert(sqp.on && dmp.on && cfm.running);
+            presses += host_pressed != 0;
+            turns += panel_enc(EN_K1) != 0;
+        }
+        assert(uh.run && presses && turns && sqp.t && dmp.t);
+        assert(!strcmp(active_host_status(), "Keyboard connected"));
+        active_host_set(0); active_step();
+        assert(!uh.run && !uh.on && active_host_abort());
+        /* Off during discovery also bypasses every musical-state gate. */
+        model_connect(HUB); active_host_set(1); active_step();
+        active_host_set(0); active_step();
+        assert(!uh.on && !uh.run && !USB_CON0);
+        puts("PASS background discovery: real pattern/drum/clock state, pending keys and knobs, bounded calls, immediate Off");
     } else assert(!"unknown scenario");
     return 0;
 }
