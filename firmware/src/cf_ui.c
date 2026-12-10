@@ -378,8 +378,9 @@ static void ui_knob_info(int k, cf_knob_t *o)
         switch (cu.page[SCR_GLO]) {
         case GLO_OTG: /* independent USB port role and Bluetooth link */
             if (k == 0) {
-                kfmt(o->name, 12, "OTG");
-                kfmt(o->val, 14, cf_usb_host_wanted() ? "On" : "Off");
+                static const char *const USB[3] = {"Auto", "Keyboard", "Computer"};
+                kfmt(o->name, 12, "USB");
+                kfmt(o->val, 14, USB[cf_usb_host_mode()]);
             } else if (k == 1) {
                 static const char *const BT[3] = {"Off", "Phone/PC", "Keyboard"};
                 kfmt(o->name, 12, "BLE");
@@ -625,7 +626,11 @@ static void ui_knob_turn(int k, int d)
         switch (cu.page[SCR_GLO]) {
         case GLO_OTG:
             cf_bt_hold = 0;                      /* a new choice cancels an in-flight confirmation */
-            if (k == 0) cf_usb_host_set((uint32_t)(d > 0));
+            if (k == 0) {
+                int pos = cf_usb_host_mode() == CF_USB_COMPUTER ? 0 : (int)cf_usb_host_mode() + 1;
+                pos = clampi(pos + (d > 0 ? 1 : -1), 0, 2);
+                cf_usb_host_set(pos ? (uint32_t)(pos - 1) : CF_USB_COMPUTER);
+            }
             else if (k == 1) {
                 if (!cf_ble_set((uint32_t)clampi((int)cf_ble_mode() + (d > 0 ? 1 : -1), 0, 2)))
                     cf_message("BLE unavailable");

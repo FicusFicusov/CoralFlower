@@ -604,11 +604,14 @@ static void crb_usb_host_report(void)
 #if CR_USB_HOST
     n = uh_report(CRB_DATA);
 #else
-    n = 186u;
+    n = 202u;
     memset(CRB_DATA, 0, n);
-    CRB_DATA[0] = 1;
+    CRB_DATA[0] = 2;
+    CRB_DATA[198] = 3;
+    CRB_DATA[200] = (uint8_t)cf_usb_host_mode();
+    CRB_DATA[201] = (uint8_t)cf_usb_host_wanted();
 #endif
-    crb_b(1);
+    crb_b(2);
     crb_b(n & 127u);
     crb_b(n >> 7);
     crb_pack(CRB_DATA, n);

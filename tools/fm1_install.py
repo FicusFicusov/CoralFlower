@@ -12,7 +12,7 @@ the FM-1 restarts and the installed identity is checked.
   fm1_install.py PACKAGE.fwsc [--port NAME] [--yes] [--force]
   fm1_install.py FM-1.fwsc            (the official V15 file: back to the stock firmware)
   fm1_install.py --info [--port NAME]
-  fm1_install.py --usb-host-report    (CoralFlower: keyboard searches since power-on; return OTG to Off first)
+  fm1_install.py --usb-host-report    (CoralFlower: USB searches since power-on; connect the computer first)
   fm1_install.py --debug              (ChoralRoot: the device's diagnostic counters, read-only; docs/USB-AUDIO.md)
   fm1_install.py --rescan-midi        (macOS: CoreMIDI rescans its devices, as "Rescan MIDI" in Audio MIDI Setup's
                                        MIDI Studio: for an FM-1 that is on USB while its MIDI port stays offline
@@ -1027,10 +1027,12 @@ def decode_usb_host_report(reply):
     """87 USB HOST REPORT: schema, raw byte count, pack7 snapshot; reject partial replies."""
     if any(not isinstance(b, int) or not 0 <= b < 128 for b in reply):
         raise BackupError("invalid byte in USB host report")
-    if len(reply) < 3 or reply[0] != 1 or (reply[1] | reply[2] << 7) != 186:
+    sizes = {1: 186, 2: 202}
+    if len(reply) < 3 or reply[0] not in sizes or (reply[1] | reply[2] << 7) != sizes[reply[0]]:
         raise BackupError("unsupported or incomplete USB host report")
-    raw = bk_unpack(reply[3:], 186)
-    if raw[0] != 1 or raw[1] & ~3:
+    schema = reply[0]
+    raw = bk_unpack(reply[3:], sizes[schema])
+    if raw[0] != schema or raw[1] & ~3:
         raise BackupError("unsupported USB host report data")
 
     def string(start):
@@ -1039,7 +1041,7 @@ def decode_usb_host_report(reply):
             raise BackupError("invalid search text in USB host report")
         return value.decode("ascii")
 
-    return {"line_seen": bool(raw[1] & 1), "midi_found": bool(raw[1] & 2), "status": raw[2],
+    report = {"schema": schema, "line_seen": bool(raw[1] & 1), "midi_found": bool(raw[1] & 2), "status": raw[2],
             "classes": tuple(raw[3:6]), "searches": int.from_bytes(raw[6:10], "little"),
             "answered": int.from_bytes(raw[10:14], "little"),
             "low_speed": int.from_bytes(raw[14:18], "little"),
@@ -1047,12 +1049,30 @@ def decode_usb_host_report(reply):
             "hubs_found": int.from_bytes(raw[22:26], "little"),
             "hub_ports": tuple(raw[26:28]), "ports": (raw[28:43], raw[43:58]),
             "latest": string(58), "previous": string(122)}
+    if schema == 2:
+        if raw[200] > 2 or raw[201] > 1:
+            raise BackupError("invalid mode or role in USB host report")
+        report.update(device_windows=int.from_bytes(raw[186:190], "little"),
+                      host_windows=int.from_bytes(raw[190:194], "little"),
+                      computers_found=int.from_bytes(raw[194:198], "little"),
+                      backoff_seconds=int.from_bytes(raw[198:200], "little"),
+                      mode=raw[200], role=raw[201])
+    return report
 
 
 def print_usb_host_report(report, out):
     """Plain English, including empty or incomplete searches; nothing is cleared by reading."""
     yesno = lambda value: "yes" if value else "no"
     print("USB host report since power-on", file=out)
+    if "mode" in report:
+        print("USB mode: " + ("Auto", "Keyboard", "Computer")[report["mode"]], file=out)
+        print("Current USB role: " + ("computer device", "keyboard host")[report["role"]], file=out)
+        print(f"Computer detection windows: {report['device_windows']}", file=out)
+        print(f"Keyboard detection windows: {report['host_windows']}", file=out)
+        print(f"Computers found by Auto: {report['computers_found']} (includes repeat connections)", file=out)
+        print(f"Wait before searching on a suspended bus: {report['backoff_seconds']} seconds", file=out)
+    else:
+        print("Auto search details: unavailable in this older report", file=out)
     print(f"Searches: {report['searches']}", file=out)
     print(f"Device pull-up seen on root port: {yesno(report['line_seen'])}", file=out)
     print(f"Devices that answered: {report['answered']} (includes repeat attempts)", file=out)
@@ -2492,7 +2512,8 @@ def run(a, backend, out, ask):
             if dev:
                 dev.link.close()
             raise InstallError("notfound", "USB host report needs the running FM-1 in computer USB mode. "
-                               "Set GLO > OTG > K1 OTG to Off and reconnect the computer without powering off.")
+                               "Reconnect the computer without powering off. If needed, set GLO > OTG & BLE > "
+                               "K1 USB to Computer (OTG Off on older firmware).")
         try:
             try:
                 reply = BackupLink(dev.link).request(BK_USB_HOST_REPORT, [], 1.5)
@@ -2660,8 +2681,8 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
     ap.add_argument("package", nargs="?", help="Felucca package (.fwsc)")
     ap.add_argument("--info", action="store_true", help="print the identity of the connected FM-1")
     ap.add_argument("--usb-host-report", action="store_true",
-                    help="print CoralFlower's USB keyboard searches since power-on (read-only; OTG Off, "
-                         "then reconnect the computer without powering off)")
+                    help="print CoralFlower's USB searches since power-on (read-only; connect the computer "
+                         "without powering off; choose K1 USB Computer if needed)")
     ap.add_argument("--debug", action="store_true", help="print ChoralRoot's diagnostic counters (read-only)")
     ap.add_argument("--select", nargs=3, type=int, metavar=("PART", "ENGINE", "POS"),
                     help="ChoralRoot: part 0 (chord) / 1 (bass) to ENGINE's pool position POS (0 INIT, 1.. the factory "

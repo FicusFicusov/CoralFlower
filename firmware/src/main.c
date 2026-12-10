@@ -349,13 +349,12 @@ static void fm1_main(void)
         if (cfbl.poll_work) cf_ble_poll();       /* Off and saved: one flag test */
 #endif
 #if CR_USB_HOST
-        if (uh.role) {                                 /* !uh.on && !uh.want: one combined flag test below */
 #ifdef CF_UNIT
-            cf_usb_host_task(m);
+        cf_usb_host_task(m);                           /* Auto also runs while the port is a device */
 #else
-            uh_task(m);
+        uh_task(m);
 #endif
-        } else
+        if (!uh.role)
 #endif
         {
             usb_device_retry(fm1_ms);

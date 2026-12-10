@@ -2,33 +2,54 @@
 /* Main-loop USB role policy. Discovery advances without waiting for music or
  * panel input. The active receive endpoint is serviced by TIMER5. */
 #if !CR_USB_HOST
-static uint8_t cf_uh_want;       /* UI preview only; no USB Host in the emulator */
+static uint8_t cf_uh_mode;       /* UI preview only; no USB Host in the emulator */
 #endif
 
-static uint32_t cf_usb_host_wanted(void)
+static uint32_t cf_usb_host_mode(void)
 {
 #if CR_USB_HOST
-    return uh.want;
+    return uh.mode;
 #else
-    return cf_uh_want;
+    return cf_uh_mode;
 #endif
 }
 
-static void cf_usb_host_set(uint32_t want)
+/* The picture follows the port, not Auto's next requested role. */
+static uint32_t cf_usb_host_wanted(void)
 {
 #if CR_USB_HOST
-    uh.want = (uint8_t)(want != 0u);
+    return uh.on;
 #else
-    cf_uh_want = (uint8_t)(want != 0u);
+    return cf_uh_mode == CF_USB_KEYBOARD;
+#endif
+}
+
+static void cf_usb_host_set(uint32_t mode)
+{
+    if (mode > CF_USB_COMPUTER || mode == cf_usb_host_mode()) return;
+#if CR_USB_HOST
+    uh.mode = (uint8_t)mode;
+    uh.want = (uint8_t)(mode == CF_USB_KEYBOARD);
+    if (mode == CF_USB_AUTO) {
+        uh.auto_state = UH_AUTO_DEVICE;
+        uh.window_len = 1500u;
+        uh.device_started = usb.up;
+        uh.device_wait = 0;
+        usb.computer_seen = usb.frame_valid = usb.frame_tick = 0;
+        usb.frame_same = 0;
+        if (usb.up) { uh.window_ms = fm1_ms; uh.device_windows++; }
+    }
+#else
+    cf_uh_mode = (uint8_t)mode;
 #endif
 }
 
 static uint32_t cf_usb_host_connected(void)
 {
 #if CR_USB_HOST
-    return uh.want ? uh.run : usb.config;
+    return uh.on ? uh.run : usb.config;
 #else
-    return cf_uh_want ? 0u : usb.config;
+    return cf_uh_mode == CF_USB_KEYBOARD ? 0u : usb.config;
 #endif
 }
 
@@ -65,13 +86,47 @@ static int cf_usb_host_busy(void)
 
 static int cf_usb_host_abort(void)
 {
+#if CR_USB_HOST
+    return !uh.want;
+#else
     return !cf_usb_host_wanted();
+#endif
 }
 
 static void cf_usb_host_task(uint32_t now)
 {
 #if CR_USB_HOST
-    if (!uh.role) return; /* Host Off: no musical-state scan. */
+    if (!usb.detached && uh.mode == CF_USB_AUTO) {
+        if (!uh.backoff) uh.backoff = 3u;
+        if (uh.on) {
+            if (uh.line_lost || (!uh.session_line && (uint32_t)(now - uh.window_ms) >= 3000u)) {
+                uh.want = 0;
+                uh.auto_state = UH_AUTO_DEVICE;
+                uh.window_len = 1500u;
+                uh.device_started = uh.device_wait = 0;
+            }
+        } else if (!uh.want) {
+            if (usb.computer_seen || usb.config) {
+                if (uh.auto_state != UH_AUTO_COMPUTER) {
+                    uh.computers++;
+                    if (uh.computer_before) {
+                        uh.backoff = (uint16_t)(uh.backoff < 300u ? uh.backoff * 2u : 600u);
+                    }
+                    uh.computer_before = 1;
+                    uh.auto_state = UH_AUTO_COMPUTER;
+                }
+            }
+            if (!uh_device_busy(now)) {
+                if (uh.auto_state == UH_AUTO_COMPUTER) {
+                    if (usb.suspended && (uint32_t)(now - usb.suspend_ms) >= (uint32_t)uh.backoff * 1000u)
+                        uh.want = 1;
+                } else if (uh.device_started && (uint32_t)(now - uh.window_ms) >= uh.window_len) {
+                    uh.want = 1;
+                }
+            }
+        }
+    }
+    /* Manual choices and Auto share the existing port ownership handoff. */
     uh_task(now);
 #else
     (void)now;
@@ -80,17 +135,19 @@ static void cf_usb_host_task(uint32_t now)
 
 static const char *cf_usb_host_status(void)
 {
-    if (!cf_usb_host_wanted()) return "Computer USB";
+    if (cf_usb_host_mode() == CF_USB_COMPUTER) return "Computer USB";
 #if CR_USB_HOST
+    if (!uh.on) return usb.config ? "Computer connected" : "Looking for keyboard";
     if (uh.run) return "Keyboard connected";
     switch (uh.msg) {
     case UH_MSG_LOW: return "Unsupported speed";
     case UH_MSG_NOMIDI: case UH_MSG_HUB_NOMIDI: return "No MIDI input";
     case UH_MSG_NOANSWER: return "No USB response";
-    case UH_MSG_LOST: return "Keyboard unplugged";
-    default: return "Connect keyboard";
+    case UH_MSG_LOST: return uh.mode == CF_USB_AUTO ? "Looking for keyboard" : "Keyboard unplugged";
+    default: return uh.mode == CF_USB_AUTO ? "Looking for keyboard" : "Connect keyboard";
     }
 #else
+    if (cf_uh_mode == CF_USB_AUTO) return usb.config ? "Computer connected" : "Looking for keyboard";
     return "Connect on FM-1";
 #endif
 }

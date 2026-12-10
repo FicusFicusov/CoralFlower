@@ -3,7 +3,7 @@
  * No device timing or physical keyboard compatibility is inferred here.
  * cc -std=gnu11 -O1 -g -w -Itools/emu/web/compat -Ibuild/gen -Ifirmware/src
  *    tests/cf_usb_host_integration_test.c -o build/host/cf_usb_host_integration_test -lm
- * Run each scenario in a fresh process: ui, direct, shared, roots, keys, gates. */
+ * Run each scenario in a fresh process: ui, direct, shared, roots, keys, gates, auto. */
 #include "../tools/emu/web/emu_web.c"
 #include <assert.h>
 
@@ -11,6 +11,7 @@
 static int active_host_abort(void);
 #define USB_HOST_EMBEDDED 1
 #include "usb_host_test.c"
+#define cf_usb_host_mode active_host_mode
 #define cf_usb_host_wanted active_host_wanted
 #define cf_usb_host_connected active_host_connected
 #define cf_usb_host_events active_host_events
@@ -22,6 +23,7 @@ static int active_host_abort(void);
 #define cf_usb_host_status active_host_status
 #define cf_uh_buttons active_host_buttons
 #include "../firmware/src/cf_usb_host.c"
+#undef cf_usb_host_mode
 #undef cf_usb_host_wanted
 #undef cf_usb_host_connected
 #undef cf_usb_host_events
@@ -84,15 +86,20 @@ static void shot(const char *path)
 int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
 {
     assert(argc >= 2); web_boot(); web_step(1600);
-    assert(!cf_usb_host_wanted());
+    assert(cf_usb_host_mode() == CF_USB_AUTO && !cf_usb_host_wanted());
     if (!strcmp(argv[1], "ui")) {
         cf_set_t before = cs;
         button(EMU_B_GLO); turn(EMU_E_SELECT, GLO_OTG);
         assert(cu.scr == SCR_GLO && cu.page[SCR_GLO] == GLO_OTG);
+        cf_knob_t initial; ui_knob_info(0, &initial);
+        assert(!strcmp(initial.name, "USB") && !strcmp(initial.val, "Auto"));
+        assert(!strcmp(cf_usb_host_status(), "Computer connected"));
+        usb.config = 0;
+        assert(!strcmp(cf_usb_host_status(), "Looking for keyboard"));
         turn(EMU_E_K1, 1);
-        assert(cf_usb_host_wanted() && !memcmp(&before, &cs, sizeof cs));
+        assert(cf_usb_host_mode() == CF_USB_KEYBOARD && cf_usb_host_wanted() && !memcmp(&before, &cs, sizeof cs));
         cf_knob_t info; ui_knob_info(0, &info);
-        assert(!strcmp(info.name, "OTG") && !strcmp(info.val, "On"));
+        assert(!strcmp(info.name, "USB") && !strcmp(info.val, "Keyboard"));
         shot(argc > 2 ? argv[2] : NULL);
         if (argc > 3) {
             /* Preview actual UI animation; a bounded stream, no hardware. */
@@ -105,9 +112,23 @@ int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
         }
         turn(EMU_E_K1, -1);
         assert(!cf_usb_host_wanted() && !memcmp(&before, &cs, sizeof cs));
+        assert(cf_usb_host_mode() == CF_USB_AUTO);
+        ui_knob_info(0, &info); assert(!strcmp(info.val, "Auto"));
+        turn(EMU_E_K1, -1);
+        assert(cf_usb_host_mode() == CF_USB_COMPUTER && !cf_usb_host_wanted());
+        ui_knob_info(0, &info); assert(!strcmp(info.val, "Computer"));
+        assert(!strcmp(cf_usb_host_status(), "Computer USB"));
+        crb_n = 0; crb_usb_host_report();
+        uint8_t report[202];
+        assert(CRB_OUT[0] == 2 && (CRB_OUT[1] | CRB_OUT[2] << 7) == sizeof report);
+        assert(crb_unpack(CRB_OUT + 3, crb_n - 3, report, sizeof report) == sizeof report);
+        assert(report[0] == 2 && report[198] == 3 && report[200] == CF_USB_COMPUTER && !report[201]);
+        turn(EMU_E_K1, -1); assert(cf_usb_host_mode() == CF_USB_COMPUTER);
+        turn(EMU_E_K1, 1); assert(cf_usb_host_mode() == CF_USB_AUTO);
+        assert(!memcmp(&before, &cs, sizeof cs));
         turn(EMU_E_SELECT, GLO_RESET - GLO_OTG);
         assert(cf_reset_page());
-        puts("PASS USB UI: panel navigation, on/off, settings and Reset preserved");
+        puts("PASS USB UI: panel navigation, Computer < Auto < Keyboard, default Auto, settings and Reset preserved");
     } else if (!strcmp(argv[1], "direct")) {
         cfp_cfg.notes_in = CF_NI_DIRECT;
         uint32_t ch = cfp_cfg.ch_chord;
@@ -185,10 +206,17 @@ int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
         input(0x80, 60, 0, 2); input(0x80, 69, 0, 2); cf_xq_drain();
         assert(!cu.xroots && !cu.xkeys);
         puts("PASS roots/keys detach: overlapping TRS pitch, queued USB/TRS events and final releases");
-    } else if (!strcmp(argv[1], "gates")) {
+    } else if (!strcmp(argv[1], "gates") || !strcmp(argv[1], "auto")) {
         model_connect(HUB);
         usb.config = usb.up = 0;
-        active_host_set(1);
+        if (!strcmp(argv[1], "auto")) {
+            assert(active_host_mode() == CF_USB_AUTO);
+            usb.computer_seen = usb.sx_seen = 0;
+            uh.device_started = 1; uh.window_len = 2500;
+            uh.window_ms = fm1_ms - 2499u;
+            active_step(); assert(!uh.on);
+            fm1_ms++;
+        } else active_host_set(CF_USB_KEYBOARD);
         /* A pattern, drums and clock keep playing throughout enumeration. */
         sqp.on = dmp.on = cfm.running = 1;
         active_step();
@@ -211,11 +239,11 @@ int CF_USB_HOST_TEST_MAIN(int argc, char **argv)
         }
         assert(uh.run && presses && turns && sqp.t && dmp.t);
         assert(!strcmp(active_host_status(), "Keyboard connected"));
-        active_host_set(0); active_step();
+        active_host_set(CF_USB_COMPUTER); active_step();
         assert(!uh.run && !uh.on && active_host_abort());
         /* Off during discovery also bypasses every musical-state gate. */
-        model_connect(HUB); active_host_set(1); active_step();
-        active_host_set(0); active_step();
+        model_connect(HUB); active_host_set(CF_USB_KEYBOARD); active_step();
+        active_host_set(CF_USB_COMPUTER); active_step();
         assert(!uh.on && !uh.run && !USB_CON0);
         puts("PASS background discovery: real pattern/drum/clock state, pending keys and knobs, bounded calls, immediate Off");
     } else assert(!"unknown scenario");

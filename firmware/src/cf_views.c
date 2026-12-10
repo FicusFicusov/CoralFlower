@@ -300,7 +300,7 @@ static void view_usb(int x0)
         if (events[i] != cv_link_seen[i]) { cv_link_seen[i] = events[i]; cv_link_ms[i] = cu.now; }
         age[i] = cv_link_ms[i] ? (int)(cu.now - cv_link_ms[i]) : 600;
     }
-    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, host ? "OTG IN" : "USB", FL_INK2, 1);
+    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, host ? "USB IN" : "USB", FL_INK2, 1);
     fb_text_c(&CF_FONT_MICRO, x0 + 191, y, "BLE MIDI", mode ? C_SEC(1) : FL_INK3, 1);
     cv_link_peer(x0 + 2, y + 17, host, usb ? C_ACC(1) : FL_INK3, usb && age[0] < 400);
     cv_link_peer(x0 + 166, y + 17, mode == 2u, bt ? C_SEC(1) : FL_INK3,
@@ -358,7 +358,7 @@ static void view_usb(int x0)
         hint = "enter code on your device";
     } else if (!mode) {
         kfmt(line, sizeof line, cf_usb_host_status());
-        hint = host ? "keyboard needs its own power" : "turn [KNOB2] to choose a mode";
+        hint = cf_usb_host_mode() != CF_USB_COMPUTER && !usb ? "keyboard needs its own power" : "turn [KNOB2] to choose a mode";
     } else if (!cf_ble_running()) {
         if (cf_bt_status_starts(status, "Waiting to save")) {
             kfmt(line, sizeof line, "stop play and release keys"); hint = "then power FM-1 off and on";

@@ -328,7 +328,8 @@ static void mock_ep0_send(void *p, uint32_t n) { mock_send(0, p, n); }
 static void mock_ep0_buf(void *p) { ep_radr[0] = p; }
 static void mock_nop(void) {}
 static void mock_off(void) { off_count++; USB_CON0 = 0; pend_dev = 0; }
-static void mock_attach(void *p) { (void)p; }
+static uint32_t device_attaches, delay_ms_total;
+static void mock_attach(void *p) { (void)p; device_attaches++; }
 static void mock_host_attach(void *p) { host_attaches++; ep_radr[0] = p; USB_CON0 = 0x25; }
 static uint32_t mock_one(void) { return 1; }
 static uint32_t mock_sie_done(void)
@@ -341,7 +342,7 @@ static uint32_t mock_sie_done(void)
 static uint32_t mock_zero(void) { return 0; }
 static uint32_t mock_line(void) { return line_state; }
 #ifndef USB_HOST_EMBEDDED
-static void fm1_delay_ms(uint32_t ms) { (void)ms; }
+static void fm1_delay_ms(uint32_t ms) { delay_ms_total += ms; }
 #endif
 
 #define fm1_usb_ep_enable mock_enable
@@ -464,6 +465,17 @@ static void model_connect(int which)
     line_state = 2;
     uh.pkts = uh.events = 0;
 }
+
+#ifndef USB_HOST_EMBEDDED
+static struct { uint8_t booted; } cu;
+static struct { uint8_t on; } sqp, dmp;
+static struct { uint8_t running; } cfm;
+static struct { struct { uint8_t sounding; } out; } cfc;
+static uint32_t cr_mheld[2], cf_xq_r, cf_xq_w, cf_evq_r, cf_evq_w;
+#define FM1_NENC 7
+static struct { uint32_t pressed, released, notes_pressed, notes; int enc_steps[FM1_NENC]; } fm1_in;
+#include "../firmware/src/cf_usb_host.c"
+#endif
 
 #ifndef USB_HOST_EMBEDDED
 static void host_on(void)
@@ -1012,7 +1024,7 @@ static uint32_t report_u32(const uint8_t *p)
 
 static void test_large_hubs_and_report(void)
 {
-    uint8_t before[186], report[186], saved[186];
+    uint8_t before[202], report[202], saved[202];
     assert(uh_report(before) == sizeof before);
     for (unsigned ports = 4; ports <= 15; ports += ports == 4 ? 3 : 8) {
         model_connect(HUB);
@@ -1023,7 +1035,7 @@ static void test_large_hubs_and_report(void)
         host_on(); assert(enumerate());
         assert(dev[KBD].addr == p + 1 && uh.hub[0].ports == ports);
         assert(!dev[HUB].port_chg[p]);
-        assert(uh_report(report) == sizeof report && report[0] == 1);
+        assert(uh_report(report) == sizeof report && report[0] == 2);
         assert((report[1] & 3u) == 3u && report[2] == UH_MSG_MIDI);
         assert(report[3] == 0 && report[4] == 1 && report[5] == 1);
         assert(report[26] == ports && report[28 + p - 1] == 'K');
@@ -1035,7 +1047,7 @@ static void test_large_hubs_and_report(void)
         uh.want = 0; uh_task(fm1_ms); uh.msg = 0;
         assert(uh_report(report) == sizeof report);
         /* Switching to computer USB must retain the keyboard attempt. */
-        assert(!memcmp(saved, report, sizeof saved));
+        assert(!memcmp(saved, report, 200));
     }
     model_connect(HUB);
     memset(dev[HUB].port_dev, 0, sizeof dev[HUB].port_dev);
@@ -1065,7 +1077,7 @@ static void test_large_hubs_and_report(void)
 
 static void test_hub_faults(void)
 {
-    uint8_t before[186], report[186];
+    uint8_t before[202], report[202];
     model_connect(HUB); dev[HUB].fail_power_port = 2;
     host_on(); assert(!enumerate());
     assert(!uh.run && !uh.hub[0].addr && !dev[KBD].seen_probe);
@@ -1401,11 +1413,229 @@ static void test_detach(void)
     puts("USB host: immediate loss, deferred recovery, detach and role cleanup: OK");
 }
 
+/* Auto runs the same main-loop order as main.c, including the device retry. */
+static void auto_step(uint32_t now)
+{
+    fm1_ms = now;
+    uint32_t starts = device_attaches, waits = delay_ms_total, us = model_us;
+    cf_usb_host_task(now);
+    if (!uh.role) usb_device_retry(fm1_ms);
+    assert(device_attaches - starts <= 1u);
+    assert(delay_ms_total - waits == (device_attaches - starts) * 25u);
+    assert(model_us - us < (device_attaches != starts ? 4000u : 2000u));
+}
+static void auto_advance(uint32_t ms)
+{
+    while (ms--) {
+        fm1_ms++;
+        if (uh.run) { usb_poll(); usb_poll(); }
+        auto_step(fm1_ms);
+    }
+}
+static void auto_boot(int which, int dead)
+{
+    memset(&usb, 0, sizeof usb); memset(&uh, 0, sizeof uh);
+#if FELUCCA_OTA
+    sx_ready = sx_busy = sx_collect = 0; so_r = so_w = 0;
+#endif
+    model_connect(which); fm1_ms = 100;
+    if (which < 0) line_state = 0;
+    sie_dead = dead;
+    device_attaches = delay_ms_total = 0;
+    usb_start();
+    assert(cf_usb_host_mode() == CF_USB_AUTO && !uh.role);
+    assert(uh.device_windows == 1 && device_attaches == 1 && uh.window_ms == 100);
+    assert(delay_ms_total == 25 && usb.up == !dead);
+}
+static void computer_reset(void)
+{
+    common[S_INTRUSB] = 4;
+    usb_poll(); common[S_INTRUSB] = 0;
+    assert(usb.computer_seen);
+}
+static void device_frames(uint16_t frame)
+{
+    common[S_FRAME1] = (uint8_t)frame;
+    common[S_FRAME2] = (uint8_t)(frame >> 8);
+    for (unsigned i = 0; i < 20; i++) usb_poll();
+}
+static void suspend_computer(void)
+{
+    common[S_INTRUSB] = 1;
+    usb_poll(); common[S_INTRUSB] = 0;
+    assert(usb.suspended);
+}
+static void test_auto_computer(void)
+{
+    /* Each independent signal must hold the initial window open. */
+    for (unsigned signal = 0; signal < 3; signal++) {
+        auto_boot(-1, 0);
+        if (!signal) computer_reset();
+        else if (signal == 1) {
+            device_frames(700); assert(!usb.computer_seen); /* stale frame is not movement */
+            device_frames(701); assert(usb.computer_seen);
+        } else usb.config = 1;
+        auto_step(101);
+        assert(uh.auto_state == UH_AUTO_COMPUTER && uh.computers == 1 && uh.backoff == 3);
+        auto_advance(10000);
+        assert(!uh.role && device_attaches == 1 && !uh.host_windows);
+    }
+    auto_boot(-1, 0);
+    auto_step(2599); sysex_byte(0xf0); sysex_byte(0x7d);
+    auto_step(2600); assert(!uh.on && !uh.host_windows);
+    for (unsigned i = 0; i < 10; i++) {
+        auto_step(fm1_ms + 1000); sysex_byte(0x01);
+        assert(!uh.on && usb.sx_on);
+    }
+    auto_step(usb.sx_ms + UA_REPLUG_QUIET - 1); assert(!uh.on);
+    auto_step(usb.sx_ms + UA_REPLUG_QUIET); assert(uh.on);
+    /* Configured audio never leaves an active bus, even far past the deadline. */
+    auto_boot(-1, 0); usb.config = 1; ua.cap_alt = 1;
+    auto_step(1000000); assert(!uh.on && ua.cap_alt && uh.computers == 1);
+    /* A final check after stopping polling catches a late IRQ observation. */
+    uh.want = 1; uh.auto_state = UH_AUTO_DEVICE;
+    uh_task(fm1_ms); assert(!uh.want && usb.up && usb.config && ua.cap_alt);
+    auto_boot(-1, 0); usb.ota_req = 1;
+    auto_step(10000); assert(!uh.on);
+    usb.ota_req = 0;
+#if FELUCCA_OTA
+    sx_ready = 1; auto_step(11000); assert(!uh.on); sx_ready = 0;
+    sx_busy = 1; auto_step(12000); assert(!uh.on); sx_busy = 0;
+    so_w = 1; auto_step(13000); assert(!uh.on); so_r = so_w;
+#endif
+    auto_step(14000); assert(uh.on);
+    /* TIMER5 can advance the clock and see traffic after main captured now. */
+    auto_boot(-1, 0); fm1_ms = 2601; sysex_byte(0xf0);
+    cf_usb_host_task(2600); assert(!uh.on && usb.up && usb.sx_on);
+    auto_boot(-1, 0); computer_reset(); auto_step(101);
+    uh.want = 1; usb.suspended = 0; fm1_ms = 4000;
+    uh_task(3999); assert(!uh.on && !uh.want && usb.up);
+    fm1_ms = 5001; suspend_computer();
+    cf_usb_host_task(5000); assert(!uh.on && usb.up);
+    /* Descriptor changes retain the existing one-second reattach delay. */
+    auto_boot(-1, 0); usb.config = 1; auto_step(101);
+    usb_replug(101); auto_step(1100); assert(device_attaches == 1 && !uh.on);
+    auto_step(1101); assert(device_attaches == 2 && usb.up && !uh.on);
+    assert(uh.device_windows == 2 && uh.computers == 1);
+    auto_step(2601); assert(uh.on);
+    puts("USB Auto: reset/frame/config evidence, active audio, installer at deadline, OTA, late IRQ guard, descriptor reattach: OK");
+}
+static void test_auto_windows(void)
+{
+    for (unsigned dead = 0; dead < 2; dead++) {
+        auto_boot(-1, dead);
+        auto_step(2599); assert(!uh.on && device_attaches == 1);
+        auto_step(2600); assert(uh.on && uh.host_windows == 1);
+        auto_step(5599); assert(uh.on && device_attaches == 1);
+        auto_step(5600); assert(!uh.on && device_attaches == 2 && uh.device_windows == 2);
+        auto_step(7099); assert(!uh.on && device_attaches == 2);
+        auto_step(7100); assert(uh.on && uh.host_windows == 2);
+        auto_step(10100); assert(!uh.on && device_attaches == 3);
+        auto_step(11600); assert(uh.on && uh.host_windows == 3);
+        assert(delay_ms_total == 75);
+    }
+    /* The first stale nonzero frame and a stuck frame cannot pin Auto. */
+    auto_boot(-1, 0); device_frames(1500);
+    for (unsigned i = 0; i < 20; i++) device_frames(1500);
+    assert(!usb.computer_seen); auto_step(2600); assert(uh.on);
+    /* Computer arrives in a host window; its next window starts within 3 s. */
+    auto_boot(-1, 0); auto_step(2600);
+    uint32_t plugged = fm1_ms;
+    auto_advance(3000); assert(!uh.on && usb.up);
+    computer_reset(); usb.config = 1; auto_step(fm1_ms);
+    assert(uh.computers == 1 && fm1_ms - plugged < 5000u);
+    /* A dead SIE recovers on the next single start after the cable arrives. */
+    auto_boot(-1, 1); auto_step(2600); sie_dead = 0;
+    auto_advance(3000); assert(usb.up && device_attaches == 2);
+    computer_reset(); auto_step(fm1_ms); assert(uh.auto_state == UH_AUTO_COMPUTER);
+    /* Elapsed arithmetic must survive the millisecond clock wrapping. */
+    auto_boot(-1, 0); uh.window_ms = UINT32_MAX - 1000u;
+    auto_step(1498); assert(!uh.on); auto_step(1499); assert(uh.on);
+    puts("USB Auto: 2500/3000/1500 ms windows, one 25 ms start each, dead SIE, late computer <5 s, clock wrap: OK");
+}
+static void test_auto_keyboards(void)
+{
+    for (unsigned hub = 0; hub < 2; hub++) {
+        auto_boot(hub ? HUB : KBD, 0);
+        auto_advance(6000);
+        assert(uh.on && uh.run && uh.session_line && uh.device_windows == 1);
+        assert(!strcmp(cf_usb_host_status(), "Keyboard connected"));
+        uint32_t starts = device_attaches;
+        auto_advance(10000); assert(uh.run && device_attaches == starts);
+        line_state = 0;
+        auto_advance(10); assert(!uh.on && usb.up && uh.device_windows == 2);
+        computer_reset(); usb.config = 1; auto_step(fm1_ms);
+        assert(uh.computers == 1 && !uh.on && uh.backoff == 3);
+    }
+    auto_boot(-1, 0); auto_advance(7500); /* plug during a later host window */
+    model_connect(KBD); uint32_t plugged = fm1_ms;
+    auto_advance(2000);
+    assert(uh.run && fm1_ms - plugged <= 5000 && uh.device_windows > 1);
+    /* A debounced line pins discovery even beyond the normal 3 s window. */
+    auto_boot(KBD, 0); ep0_timeout = 1;
+    auto_advance(8000); assert(uh.on && uh.session_line && !uh.run && device_attaches == 1);
+    line_state = 0; auto_advance(250); assert(!uh.on && uh.device_windows == 2);
+    puts("USB Auto: boot/later keyboard, powered hub, unlimited discovery/session, unplug then computer: OK");
+}
+static void test_auto_backoff(void)
+{
+    auto_boot(-1, 0); usb.config = 1; auto_step(fm1_ms);
+    for (unsigned round = 0; round < 10; round++) {
+        uint32_t wait = uh.backoff * 1000u;
+        suspend_computer(); uint32_t suspended = fm1_ms;
+        auto_step(suspended + wait - 1); assert(!uh.on);
+        auto_step(suspended + wait); assert(uh.on);
+        auto_advance(3000); assert(!uh.on);
+        computer_reset(); usb.config = 1; auto_step(fm1_ms);
+        assert(uh.backoff == (wait < 300000u ? wait / 500u : 600u));
+    }
+    assert(uh.backoff == 600);
+    /* A real resume, even between main-loop calls, restarts continuous suspend. */
+    suspend_computer(); uint32_t old = usb.suspend_ms;
+    fm1_ms += 1000;
+    common[S_INTRUSB] = 2; usb_poll(); common[S_INTRUSB] = 0;
+    suspend_computer(); assert(usb.suspend_ms == old + 1000);
+    auto_step(old + 600000); assert(!uh.on);
+    /* SysEx may extend the wait; never disconnect while bytes still arrive. */
+    sysex_byte(0xf0); auto_step(fm1_ms + 1000); assert(!uh.on);
+    auto_step(usb.sx_ms + UA_REPLUG_QUIET); assert(uh.on);
+    model_connect(KBD); auto_advance(2500);
+    assert(uh.run && uh.backoff == 3 && !uh.computer_before);
+    line_state = 0; auto_advance(10); computer_reset(); usb.config = 1; auto_step(fm1_ms);
+    assert(uh.backoff == 3 && uh.computers == 12);
+    /* Unplugged computer -> powered keyboard within backoff plus one cycle. */
+    model_connect(KBD); suspend_computer(); uint32_t plugged = fm1_ms;
+    auto_advance(5000); assert(uh.run && fm1_ms - plugged < 3000u + 4500u);
+    uint8_t report[202]; assert(uh_report(report) == 202 && report[0] == 2);
+    assert(report_u32(report + 186) == uh.device_windows && report_u32(report + 190) == uh.host_windows);
+    assert(report_u32(report + 194) == uh.computers && report[198] == 3 && report[200] == CF_USB_AUTO && report[201] == 1);
+    puts("USB Auto: continuous suspend, 3/6/12/.../600 s backoff, SysEx hold, keyboard reset, unplug computer -> keyboard, schema 2: OK");
+}
+static void test_auto_manual(void)
+{
+    auto_boot(-1, 0);
+    cf_usb_host_set(CF_USB_KEYBOARD); auto_step(fm1_ms); assert(uh.on);
+    auto_advance(10000); assert(uh.on && device_attaches == 1);
+    cf_usb_host_set(CF_USB_COMPUTER); auto_step(fm1_ms); assert(!uh.on);
+    auto_advance(10000); assert(!uh.on && usb.up);
+    assert(!strcmp(cf_usb_host_status(), "Computer USB"));
+    cf_usb_host_set(CF_USB_AUTO); auto_step(fm1_ms); assert(!uh.on);
+    uint32_t start = fm1_ms; auto_step(start + 1499); assert(!uh.on);
+    auto_step(start + 1500); assert(uh.on);
+    cf_usb_host_set(CF_USB_AUTO); auto_step(fm1_ms); assert(uh.on); /* same value is not a new choice */
+    cf_usb_host_set(CF_USB_COMPUTER); auto_step(fm1_ms); assert(!uh.on);
+    cf_usb_host_set(CF_USB_AUTO); auto_step(fm1_ms); assert(usb.up && !uh.on);
+    usb_detach(); auto_advance(20000); assert(!uh.on && !usb.up && !uh.want);
+    auto_boot(-1, 0); assert(cf_usb_host_mode() == CF_USB_AUTO && uh.backoff == 0);
+    puts("USB Auto: manual Keyboard/Computer, return to Auto, detached/OTA terminal gate, unsaved boot default: OK");
+}
+
 int main(void)
 {
-    uint8_t initial[186];
-    assert(uh_report(initial) == sizeof initial && initial[0] == 1);
-    for (unsigned i = 1; i < sizeof initial; i++) assert(!initial[i]);
+    uint8_t initial[202];
+    assert(uh_report(initial) == sizeof initial && initial[0] == 2);
+    for (unsigned i = 1; i < sizeof initial; i++) assert(initial[i] == (i == 198 ? 3 : 0));
+    uh.mode = CF_USB_KEYBOARD;                          /* existing tests select the old manual On/Off paths */
     setvbuf(stdout, 0, _IONBF, 0);
     devices_init();
     test_parse();
@@ -1429,6 +1659,11 @@ int main(void)
     test_malformed();
     test_detach();
     test_discovery_interruptions();
+    test_auto_computer();
+    test_auto_windows();
+    test_auto_keyboards();
+    test_auto_backoff();
+    test_auto_manual();
     puts("USB host: all OK");
     return 0;
 }

@@ -22,6 +22,8 @@
  * physical keyboard compatibility test. */
 #if CR_USB_HOST
 #include "usb_host_desc.h"
+#include "cf_usb_host.h"
+enum { UH_AUTO_DEVICE, UH_AUTO_HOST, UH_AUTO_COMPUTER };
 #ifndef UH_ABORT
 #define UH_ABORT() (!uh.want)
 #endif
@@ -54,7 +56,7 @@ typedef struct {
 static struct {
     union {
         struct {
-            uint8_t want;                               /* the menu (main loop) */
+            uint8_t want;                               /* requested role (main loop) */
             uint8_t on;                                 /* the port is a host */
         };
         uint16_t role;                                 /* zero exactly when !on && !want; one idle gate */
@@ -86,6 +88,12 @@ static struct {
     uh_desc_t walk;
     uint32_t deadline, xdeadline, reset_deadline;
     uint32_t searches, answers, lows, timeouts, hubs;
+    uint32_t device_windows, host_windows, computers;
+    uint32_t window_ms;
+    uint16_t window_len, backoff;
+    uint8_t mode, auto_state, device_started, computer_before, device_wait;
+    uint8_t session_line;
+    volatile uint8_t line_lost;                         /* debounced root session, including discovery */
     uint8_t ever_line, ever_midi, last_msg, hub_ports[2];
     char ports_seen[2][UH_HUB_PORTS], previous[64];
     uint8_t msg;                                        /* one UH_MSG_* for main.c to show */
@@ -637,6 +645,7 @@ static void uh_discover(uint32_t now)
         uh_start_ep(&uh.midi);
         if (!uh.io_error) {
             uh.ever_midi = 1;
+            uh.backoff = 3u; uh.computer_before = 0;
             if (!uh.dg_n) uh_dg_s("DEV K1");
             uh_message(UH_MSG_MIDI); uh.tried = 0; uh.state = UH_IDLE;
         }
@@ -645,11 +654,36 @@ static void uh_discover(uint32_t now)
     }
 }
 
+/* Shared with Auto policy; an update session never returns to this task. */
+static int uh_device_busy(uint32_t now)
+{
+    if (usb.config && !usb.suspended) return 1;
+    if (usb.sx_seen && (uint32_t)(now - usb.sx_ms) < UA_REPLUG_QUIET) return 1;
+    if (usb.ota_req || usb.uboot_req) return 1;
+#if FELUCCA_OTA
+    if (sx_ready || sx_busy || so_r != so_w) return 1;
+#endif
+    return 0;
+}
+
 /* Off and faults are handled before any deadline or pending EP0 transfer. */
 static void uh_task_step(uint32_t now)
 {
     if (uh.want != uh.on) {
+        uint8_t up = usb.up;
         usb.up = 0; RING_PUBLISH();
+        /* Stop device polling before the final guard: an IRQ may have seen a
+         * computer or installer since main chose the next host window. */
+        now = fm1_ms;
+        if (uh.mode == CF_USB_AUTO && uh.want &&
+            (uh_device_busy(now) || (uh.auto_state == UH_AUTO_DEVICE &&
+                                    (usb.computer_seen || usb.config)) ||
+             (uh.auto_state == UH_AUTO_COMPUTER && (!usb.suspended ||
+              (uint32_t)(now - usb.suspend_ms) < (uint32_t)uh.backoff * 1000u)))) {
+            uh.want = 0;
+            usb.up = up;
+            return;
+        }
         if (usb.config) usb_midi_lost = 1;
         usb.config = usb.suspended = 0;
         uh_session_end();
@@ -667,11 +701,17 @@ static void uh_task_step(uint32_t now)
             cdc.dtr = cdc.rx_pend = cdc.e0_rx = 0;
 #endif
             fm1_usb_off(); uh.on = 1;
+            uh.session_line = uh.line_lost = 0;
+            if (uh.mode == CF_USB_AUTO) {
+                uh.auto_state = UH_AUTO_HOST;
+                uh.host_windows++; uh.window_ms = now;
+            }
             uh.line_ms = now; uh.line_said = 0;
             uh.retry_ms = now;
             uh_up(); uh_message(UH_MSG_ON);
         } else {
             uh.on = 0;
+            uh.device_started = 0;
             uh_host_down(); fm1_usb_off();
             usb.retry_ms = now;
             uh_message(UH_MSG_OFF);
@@ -702,6 +742,7 @@ static void uh_task_step(uint32_t now)
         if (!fm1_usb_line()) {
             uh.seen = 0;
             if (uh.line_idle < 5u) uh.line_idle++;
+            if (uh.line_idle == 5u && uh.session_line) uh.line_lost = 1;
             if (uh.line_idle == 5u && (uh.tried || uh.state != UH_IDLE || uh.hub[0].addr)) {
                 uh_session_end(); uh_host_down(); fm1_usb_off();
                 uh.state = UH_IDLE; uh.xstate = UH_X_IDLE;
@@ -717,6 +758,7 @@ static void uh_task_step(uint32_t now)
         } else {
             uh.ever_line = 1; uh.line_idle = 0; uh.line_said = 1;
             if (uh.seen < 5u) uh.seen++;
+            if (uh.seen == 5u) uh.session_line = 1;
         }
     }
     if (uh.xstate && uh.xstate != UH_X_DONE) { uh_xstep(now); return; }
@@ -769,8 +811,8 @@ static void uh_task(uint32_t now)
 static uint32_t uh_report(uint8_t *out)
 {
     uint32_t counters[5] = {uh.searches, uh.answers, uh.lows, uh.timeouts, uh.hubs};
-    memset(out, 0, 186);
-    out[0] = 1; out[1] = (uint8_t)(uh.ever_line | uh.ever_midi << 1);
+    memset(out, 0, 202);
+    out[0] = 2; out[1] = (uint8_t)(uh.ever_line | uh.ever_midi << 1);
     out[2] = uh.last_msg;
     memcpy(out + 3, uh.dg_cls, 3);
     for (uint32_t i = 0; i < 5u; i++)
@@ -779,7 +821,13 @@ static uint32_t uh_report(uint8_t *out)
     memcpy(out + 28, uh.ports_seen, 30);
     memcpy(out + 58, uh.dg, 64);
     memcpy(out + 122, uh.previous, 64);
-    return 186;
+    uint32_t windows[3] = {uh.device_windows, uh.host_windows, uh.computers};
+    for (uint32_t i = 0; i < 3u; i++)
+        for (uint32_t j = 0; j < 4u; j++) out[186u + i * 4u + j] = (uint8_t)(windows[i] >> (j * 8u));
+    uint16_t backoff = uh.backoff ? uh.backoff : 3u;
+    out[198] = (uint8_t)backoff; out[199] = (uint8_t)(backoff >> 8);
+    out[200] = uh.mode; out[201] = uh.on;
+    return 202;
 }
 
 /* ------------------------------------------------------ TIMER5 ISR --- */
@@ -800,7 +848,7 @@ static USB_OUTLINE void uh_poll(void)                   /* (out of line: tests/t
     }
     if (!fm1_usb_line()) {
         /* EOP also drives SE0 briefly. Require 8 ms of idle samples, not one sample during a packet. */
-        if (++uh.line_idle >= 16u) uh_fail();
+        if (++uh.line_idle >= 16u) { uh.line_lost = 1; uh_fail(); }
         return;
     }
     uh.line_idle = 0;

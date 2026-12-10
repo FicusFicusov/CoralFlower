@@ -161,7 +161,7 @@ static void cf_fx_chain(int32_t *l, int32_t *r, uint32_t n);
 
 /* ------------------------------------------------------------ MIDI --- */
 #ifndef CR_USB_HOST
-#define CR_USB_HOST 1             /* manual, receive-only role; loaders retain usb.c's default 0 */
+#define CR_USB_HOST 1             /* automatic, receive-only host; loaders retain usb.c's default 0 */
 #endif
 #include "cf_usb_host.h"
 #define UH_ABORT() cf_usb_host_abort()
