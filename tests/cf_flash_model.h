@@ -11,7 +11,7 @@ static struct {
     uint8_t *mem;
     uint64_t ticks, remain, resumed, pending_suspend;
     uint32_t pp_us, se_us, suspend_us, min_program, min_erase, byte_us;
-    uint32_t addr, op_addr, op_n, min_run, commands, events, cut_at;
+    uint32_t addr, op_addr, op_n, min_run, commands, events, cut_at, cut_op;
     uint8_t cmd, bytes[256], op_data[256], wel, busy, suspended, op, selected, swap_sus;
     uint32_t pos, programs, erases, suspends, resumes, bad_progress, bad_read, stop_count;
     int ignore_suspend, ignore_resume, reject_wren, stuck_busy, spi_fail;
@@ -88,6 +88,8 @@ static void fls_cs(int high)
         CHECK(fnor.op != 0x20 || !(fnor.op_addr & 4095u), "erase is sector aligned");
         if (fnor.op == 0x02) { memcpy(fnor.op_data, fnor.bytes, fnor.op_n); fnor.programs++; }
         else fnor.erases++;
+        if (fnor.cut_op && fnor.programs + fnor.erases == fnor.cut_op)
+            fnor.cut_at = fnor.events + 1u;     /* cut with this erase/program in progress */
         fnor.min_run = fnor.op == 0x02 ? fnor.min_program : fnor.min_erase;
         fnor.remain = (fnor.op == 0x02 ? fnor.pp_us : fnor.se_us) * 24ull;
         fnor.busy = 1; fnor.resumed = fnor.ticks;

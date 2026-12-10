@@ -213,6 +213,66 @@ static void sq_defaults(void)
     sq_st.song.n = 0;                            /* (an empty song: the page says how to add to it) */
     sq_st.song.mute = SQ_MUTE_OWN;               /* (each pattern its own mutes, none yet) */
 }
+/* Only a torn store is repaired. Unused event bytes and empty grids are kept:
+ * the recorder does not initialise unused notes, and a cleared pattern is zero. */
+static void sq_sanitize(void)
+{
+    uint32_t i, t, b, j;
+    if (sq_st.song.n > SQ_SONG) sq_st.song.n = SQ_SONG;
+    sq_st.song.mute &= SQ_MUTE_OWN | ((1u << SQ_NTRK) - 1u);
+    for (i = 0; i < SQ_SONG; i++)
+        if (sq_st.song.pat[i] >= SQ_NPAT) sq_st.song.pat[i] = 0;
+    for (i = 0; i < SQ_NPAT; i++) {
+        sq_pat_t *p = &sq_st.pat[i];
+        if (!p->bars && p->nev) {              /* no playable grid for these events */
+            memset(p, 0, sizeof *p);
+            continue;
+        }
+        if (p->bars > SQ_BARS) p->bars = SQ_BARS;
+        for (t = 0; t < SQ_NTRK; t++) {
+            if (p->ts[t] >= SQ_BARS) p->ts[t] = SQ_BARS - 1u;
+            if (!p->tb[t] && p->bars) p->tb[t] = 1;
+            if (p->tb[t] > SQ_BARS - p->ts[t]) p->tb[t] = (uint8_t)(SQ_BARS - p->ts[t]);
+            for (b = 0; b < SQ_BARS; b++) {
+                if (!p->bars && !p->steps[t][b]) continue;
+                for (j = 0; j < (uint32_t)SQ_NKS && p->steps[t][b] != SQ_KS[j]; j++)
+                    ;
+                if (j == (uint32_t)SQ_NKS) p->steps[t][b] = SQ_KDEF;
+            }
+        }
+        if (p->nev > SQ_NEV) p->nev = SQ_NEV;
+        if (p->kit >= SQ_NKIT) p->kit = SQ_KIT_ORDER[0];
+        p->follow = p->follow != 0;
+        if (p->tonic >= 12u) p->tonic = 0;
+        if (p->scale >= CF_NSCALES) p->scale = 0;
+        if (p->swing > 100u) p->swing = 100;
+        p->arp &= (1u << SQ_CHORDS) | (1u << SQ_LAYER);
+        p->mute &= (1u << SQ_NTRK) - 1u;
+        for (j = 0; j < SQ_NLANE; j++) {
+            if (p->dkit[j] >= SQ_NKIT) p->dkit[j] = p->kit;
+            if (p->dlev[j] > 100u) p->dlev[j] = 100;
+        }
+        for (j = 0; j < p->nev; j++) {
+            sq_ev_t *e = &p->ev[j];
+            if (e->trk >= SQ_DRUMS) e->trk = SQ_CHORDS;
+            if (e->bar >= SQ_BARS) e->bar = SQ_BARS - 1u;
+            if (e->pos >= 7u * SQ_UB) e->pos = 7u * SQ_UB - 1u;
+            if (!e->len) e->len = 1;
+            if (e->n > 6u) e->n = 6;
+            if (e->nb > 2u) e->nb = 2;
+            for (b = 0; b < e->n || b == 0; b++)
+                if (e->note[b] > 127u) e->note[b] = 127;
+            for (b = 0; b < e->nb; b++)
+                if (e->bass[b] > 127u) e->bass[b] = 127;
+            if (e->root >= 12u) e->root = 0;
+            e->mask &= 0xFFFu;
+            e->btns &= (1u << CF_TOP_NBTN) - 1u;
+            e->algo_oct &= 31u;
+            if ((e->algo_oct >> 2) > 6u) e->algo_oct = (uint8_t)((e->algo_oct & 3u) | (6u << 2));
+            /* rootkey >= CF_NKEYS is ignored, including recorded MIDI roots. */
+        }
+    }
+}
 /* a CFQ5 store read in (0.3-rc5 .. rc8: no drum levels, each pattern 12 bytes shorter): the patterns moved to their
  * places, the last first, every drum at 100 %, written again at the next save. 1: it was one */
 static int sq_from_v5(uint32_t len)
@@ -238,12 +298,13 @@ static int sq_from_v5(uint32_t len)
 }
 static void sq_load(void)                        /* power-on */
 {
-    uint32_t k, got = 0, len = 0;
-    int ok = 1, migrated = 0;
+    uint32_t k, got = 0, full = 0, len = 0;
+    int ok = 1, migrated = 0, repaired = 0;
     sq_defaults();
     for (k = 0; k < SQ_NCHUNK && sq_chunk_len(k); k++) {
         int n = st_load(sq_chunk_obj(k), (uint8_t *)&sq_st + k * SQ_CHUNK, sq_chunk_len(k));
         ok &= n == (int)sq_chunk_len(k);
+        full |= (uint32_t)(n == (int)sq_chunk_len(k)) << k;
         got |= (uint32_t)(n == (int)sq_chunk_len(k) && len == k * SQ_CHUNK) << k;
         sq_saved[k] = n > 0 ? cfs_fnv((uint8_t *)&sq_st + k * SQ_CHUNK, (uint32_t)n) : 0u;
         if (n > 0 && len == k * SQ_CHUNK)        /* (read in a row from the start: an older, shorter store too) */
@@ -263,8 +324,33 @@ static void sq_load(void)                        /* power-on */
         got = 0;
     else if (!ok || sq_st.magic != SQ_MAGIC || sq_st.size != sizeof sq_st ||
         sq_st.check != cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song)) ||
-        sq_st.song.n > SQ_SONG)
-        sq_defaults();
+        sq_st.song.n > SQ_SONG) {
+        if ((full & 1u) && sq_st.magic == SQ_MAGIC && sq_st.size == sizeof sq_st &&
+            (!ok || sq_st.check != cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song)))) {
+            /* A/B records are intact independently. A cut between chunks must
+             * not discard them just because the whole-store check is older. */
+            for (k = 1; k < SQ_NCHUNK; k++) {
+                uint32_t i, a = k * SQ_CHUNK, z = a + sq_chunk_len(k);
+                if ((full >> k) & 1u) continue;
+                if (a < __builtin_offsetof(sq_store_t, song) + sizeof sq_st.song &&
+                    z > __builtin_offsetof(sq_store_t, song)) {
+                    sq_st.song.n = 0;
+                    sq_st.song.mute = SQ_MUTE_OWN;
+                }
+                for (i = 0; i < SQ_NPAT; i++) {
+                    uint32_t p = __builtin_offsetof(sq_store_t, pat) + i * sizeof(sq_pat_t);
+                    if (a < p + sizeof(sq_pat_t) && z > p) memset(&sq_st.pat[i], 0, sizeof(sq_pat_t));
+                }
+            }
+            sq_sanitize();
+            /* Current-format repairs keep each pattern's own mutes. */
+            sq_st.song.mute |= SQ_MUTE_OWN;
+            repaired = sq_dirty = 1;
+            ok = 1;
+            got = full;
+        } else
+            sq_defaults();
+    }
     if (!(sq_st.song.mute & SQ_MUTE_OWN)) {      /* (the mutes of before, every pattern's: each pattern takes them, and
                                                   * the objects that changed are written at the next save) */
         for (k = 0; k < (migrated ? SQ_OLD_NPAT : SQ_NPAT); k++)
@@ -273,11 +359,11 @@ static void sq_load(void)                        /* power-on */
         if (!migrated)
             sq_dirty = 1;
     }
-    if (migrated)
+    if (migrated || repaired)
         sq_st.check = cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song));
     for (k = 0; k < SQ_NCHUNK; k++) {            /* (an object not in flash yet: written at the first save, whatever) */
         uint32_t h = sq_chunk_len(k) ? cfs_fnv((uint8_t *)&sq_st + k * SQ_CHUNK, sq_chunk_len(k)) : 0u;
-        sq_saved[k] = ok && ((got >> k) & 1u) && sq_saved[k] == h ? h : ~h;
+        sq_saved[k] = ok && ((got >> k) & 1u) && !(repaired && !k) && sq_saved[k] == h ? h : ~h;
     }
 }
 #ifdef CF_FLASH_COOP

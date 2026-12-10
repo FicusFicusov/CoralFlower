@@ -158,6 +158,8 @@ static void verify_restart(void)
            st_async_busy(),fnor.suspended,st_io_active,checks,failed);
     fflush(stdout);if(failed)_Exit(1);
 }
+#include "cf_seq_recovery_test.c"
+
 int main(int argc, char **argv)
 {
     if (argc != 2) return 2;
@@ -186,6 +188,7 @@ int main(int argc, char **argv)
     sound_and_foreground();failed_drop_retry();
     CHECK(!st_flash.fault && !fnor.bad_read && !fnor.bad_progress, "NOR remains readable with valid suspend/resume progress");
     CHECK(!missing && !ua.cap_underruns && !ua.cap_overruns && !analog_late, "continuous USB/DAC service during UI autosave");
+    seq_recovery_tests(chip);
     printf("SETTINGS ASYNC chip=%u checks=%u failures=%u\n", chip, checks, failed);
     fclose(wave); return failed ? 1 : 0;
 }
