@@ -263,25 +263,33 @@ static void cv_link_peer(int x, int y, int keyboard, uint8_t ink, int lit)
     }
 }
 
-/* The lens and handle orbit together inside the 49 x 30 USB peer slot. */
+/* Searching: an empty dashed slot the size of the keyboard picture, and a
+ * magnifier sweeping slowly left and right across it, centred under the label. */
 static void cv_link_search(int x, int y)
 {
-    static const int8_t orbit[12] = {0, 3, 5, 6, 5, 3, 0, -3, -5, -6, -5, -3};
-    uint32_t step = cu.now / 133u % 12u;
-    int cx = x + 22 + orbit[step], cy = y + 12 - orbit[(step + 3u) % 12u];
-    uint8_t glass = cf_panel(2);
-    int i;
+    static const int8_t sweep[16] = {0, 3, 5, 6, 7, 6, 5, 3, 0, -3, -5, -6, -7, -6, -5, -3};
+    static const uint8_t ro[8] = {7, 7, 7, 6, 6, 5, 4, 2}, ri[6] = {5, 5, 4, 4, 3, 1};
+    int dx = sweep[cu.now / 125u % 16u];
+    int cx = x + 22 + dx, cy = y + 12 - (dx > 5 || dx < -5), i;
 
-    fb_rect(cx - 2, cy - 6, 5, 13, FL_INK2);
-    fb_rect(cx - 4, cy - 5, 9, 11, FL_INK2);
-    fb_rect(cx - 5, cy - 4, 11, 9, FL_INK2);
-    fb_rect(cx - 6, cy - 2, 13, 5, FL_INK2);
-    fb_rect(cx - 1, cy - 4, 3, 9, glass);
-    fb_rect(cx - 3, cy - 3, 7, 7, glass);
-    fb_rect(cx - 4, cy - 1, 9, 3, glass);
-    fb_line(cx - 2, cy - 1, cx - 1, cy - 2, C_ACC(0));
-    for (i = 4; i <= 8; i++)
-        fb_rect(cx + i, cy + i, 3, 3, C_ACC(1));
+    for (i = 3; i < 46; i += 5) {
+        fb_hline(x + i, y + 2, 3, FL_INK3);
+        fb_hline(x + i, y + 25, 3, FL_INK3);
+    }
+    for (i = 5; i < 21; i += 5) {
+        fb_vline(x, y + i, 3, FL_INK3);
+        fb_vline(x + 48, y + i, 3, FL_INK3);
+    }
+    for (i = 0; i < 8; i++) {
+        fb_hline(cx - ro[i], cy - i, 2 * ro[i] + 1, FL_INK2);
+        fb_hline(cx - ro[i], cy + i, 2 * ro[i] + 1, FL_INK2);
+    }
+    for (i = 0; i < 6; i++) {
+        fb_hline(cx - ri[i], cy - i, 2 * ri[i] + 1, cf_panel(2));
+        fb_hline(cx - ri[i], cy + i, 2 * ri[i] + 1, cf_panel(2));
+    }
+    fb_line(cx - 3, cy - 1, cx - 1, cy - 3, C_ACC(0));
+    for (i = 0; i < 3; i++) fb_line(cx + 5 + (i == 1), cy + 5 + (i == 2), cx + 10 + (i == 1), cy + 10 + (i == 2), C_ACC(1));
 }
 
 /* Phone/PC takes precedence over ACTION: SAVE always frees this connection. */
