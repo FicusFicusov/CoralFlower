@@ -263,24 +263,24 @@ static void cv_link_peer(int x, int y, int keyboard, uint8_t ink, int lit)
     }
 }
 
-/* Searching: an empty dashed slot the size of the keyboard picture, and a
- * magnifier sweeping slowly left and right across it, centred under the label. */
+/* Searching: an empty dashed slot as tall as the BLE laptop opposite, and a
+ * thick-rimmed magnifier sweeping slowly left and right across it, centred under the label. */
 static void cv_link_search(int x, int y)
 {
     static const int8_t sweep[16] = {0, 3, 5, 6, 7, 6, 5, 3, 0, -3, -5, -6, -7, -6, -5, -3};
-    static const uint8_t ro[8] = {7, 7, 7, 6, 6, 5, 4, 2}, ri[6] = {5, 5, 4, 4, 3, 1};
+    static const uint8_t ro[9] = {8, 8, 8, 7, 7, 6, 5, 4, 2}, ri[6] = {5, 5, 4, 4, 3, 1};
     int dx = sweep[cu.now / 125u % 16u];
     int cx = x + 22 + dx, cy = y + 12 - (dx > 5 || dx < -5), i;
 
     for (i = 3; i < 46; i += 5) {
-        fb_hline(x + i, y + 2, 3, FL_INK3);
-        fb_hline(x + i, y + 25, 3, FL_INK3);
+        fb_hline(x + i, y, 3, FL_INK3);
+        fb_hline(x + i, y + 28, 3, FL_INK3);
     }
-    for (i = 5; i < 21; i += 5) {
+    for (i = 3; i < 24; i += 5) {
         fb_vline(x, y + i, 3, FL_INK3);
         fb_vline(x + 48, y + i, 3, FL_INK3);
     }
-    for (i = 0; i < 8; i++) {
+    for (i = 0; i < 9; i++) {
         fb_hline(cx - ro[i], cy - i, 2 * ro[i] + 1, FL_INK2);
         fb_hline(cx - ro[i], cy + i, 2 * ro[i] + 1, FL_INK2);
     }
@@ -289,7 +289,7 @@ static void cv_link_search(int x, int y)
         fb_hline(cx - ri[i], cy + i, 2 * ri[i] + 1, cf_panel(2));
     }
     fb_line(cx - 3, cy - 1, cx - 1, cy - 3, C_ACC(0));
-    for (i = 0; i < 3; i++) fb_line(cx + 5 + (i == 1), cy + 5 + (i == 2), cx + 10 + (i == 1), cy + 10 + (i == 2), C_ACC(1));
+    for (i = 0; i < 3; i++) fb_line(cx + 6 + (i == 1), cy + 6 + (i == 2), cx + 11 + (i == 1), cy + 11 + (i == 2), C_ACC(1));
 }
 
 /* Phone/PC takes precedence over ACTION: SAVE always frees this connection. */
