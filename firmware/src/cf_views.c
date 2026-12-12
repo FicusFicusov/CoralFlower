@@ -263,6 +263,27 @@ static void cv_link_peer(int x, int y, int keyboard, uint8_t ink, int lit)
     }
 }
 
+/* The lens and handle orbit together inside the 49 x 30 USB peer slot. */
+static void cv_link_search(int x, int y)
+{
+    static const int8_t orbit[12] = {0, 3, 5, 6, 5, 3, 0, -3, -5, -6, -5, -3};
+    uint32_t step = cu.now / 133u % 12u;
+    int cx = x + 22 + orbit[step], cy = y + 12 - orbit[(step + 3u) % 12u];
+    uint8_t glass = cf_panel(2);
+    int i;
+
+    fb_rect(cx - 2, cy - 6, 5, 13, FL_INK2);
+    fb_rect(cx - 4, cy - 5, 9, 11, FL_INK2);
+    fb_rect(cx - 5, cy - 4, 11, 9, FL_INK2);
+    fb_rect(cx - 6, cy - 2, 13, 5, FL_INK2);
+    fb_rect(cx - 1, cy - 4, 3, 9, glass);
+    fb_rect(cx - 3, cy - 3, 7, 7, glass);
+    fb_rect(cx - 4, cy - 1, 9, 3, glass);
+    fb_line(cx - 2, cy - 1, cx - 1, cy - 2, C_ACC(0));
+    for (i = 4; i <= 8; i++)
+        fb_rect(cx + i, cy + i, 3, 3, C_ACC(1));
+}
+
 /* Phone/PC takes precedence over ACTION: SAVE always frees this connection. */
 static int cv_bt_peer_lines(char line[40], const char **hint)
 {
@@ -291,6 +312,9 @@ static int cv_bt_peer_lines(char line[40], const char **hint)
 static void view_usb(int x0)
 {
     int y = VIEW_Y, host = cf_usb_host_wanted() != 0u, usb = cf_usb_host_connected() != 0u;
+    uint32_t usb_mode = cf_usb_host_mode();
+    int searching = usb_mode != CF_USB_COMPUTER && !usb;
+    int usb_in = host && (usb_mode != CF_USB_AUTO || usb);
     uint32_t mode = cf_ble_mode(), events[3] = {cf_usb_host_events(), cf_ble_events_in(), cf_ble_events_out()};
     int bt = cf_ble_ready() || cf_ble_peer_connected(), age[3], i;
     char line[40], status[40];
@@ -300,9 +324,12 @@ static void view_usb(int x0)
         if (events[i] != cv_link_seen[i]) { cv_link_seen[i] = events[i]; cv_link_ms[i] = cu.now; }
         age[i] = cv_link_ms[i] ? (int)(cu.now - cv_link_ms[i]) : 600;
     }
-    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, host ? "USB IN" : "USB", FL_INK2, 1);
+    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, usb_in ? "USB IN" : "USB", FL_INK2, 1);
     fb_text_c(&CF_FONT_MICRO, x0 + 191, y, "BLE MIDI", mode ? C_SEC(1) : FL_INK3, 1);
-    cv_link_peer(x0 + 2, y + 17, host, usb ? C_ACC(1) : FL_INK3, usb && age[0] < 400);
+    if (searching)
+        cv_link_search(x0 + 2, y + 17);
+    else
+        cv_link_peer(x0 + 2, y + 17, host, usb ? C_ACC(1) : FL_INK3, usb && age[0] < 400);
     cv_link_peer(x0 + 166, y + 17, mode == 2u, bt ? C_SEC(1) : FL_INK3,
                  bt && (age[1] < 400 || age[2] < 400));
     /* USB cable: a visible gap until attached; arrow into FM-1 in OTG mode. */
@@ -358,7 +385,7 @@ static void view_usb(int x0)
         hint = "enter code on your device";
     } else if (!mode) {
         kfmt(line, sizeof line, cf_usb_host_status());
-        hint = cf_usb_host_mode() != CF_USB_COMPUTER && !usb ? "keyboard needs its own power" : "turn [KNOB2] to choose a mode";
+        hint = searching ? "keyboard needs its own power" : "turn [KNOB2] to choose a mode";
     } else if (!cf_ble_running()) {
         if (cf_bt_status_starts(status, "Waiting to save")) {
             kfmt(line, sizeof line, "stop play and release keys"); hint = "then power FM-1 off and on";
