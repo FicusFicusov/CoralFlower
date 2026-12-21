@@ -1286,9 +1286,12 @@ static void ui_button(uint32_t b)
         break;         /* (its ON/OFF is K1 there, as an effect's: the owner's) */
     case B_SEQ:                                  /* METRONOME, again the SEQUENCER (or the drum machine: the METRONOME's
                                                   * carousel), again HOME */
-        if (cu.scr == SCR_SEQ)
+        if (cu.scr == SCR_SEQ) {
+            /* Opening the sequencer must keep the playing pattern or song selected. */
+            if (!dm_seq_to && cf_sn.sq_on)
+                squ.pat = (uint8_t)(cf_sn.sq_song ? SQ_SONGPG : cf_sn.sq_pat % SQ_NPAT);
             ui_open(dm_seq_to ? SCR_DRUM : SCR_SQ);
-        else
+        } else
             ui_open(sq_screen(cu.scr) || cu.scr == SCR_DRUM ? SCR_HOME : SCR_SEQ);
         break;
     case B_SAVE:                                 /* on SAVE: held 1 s saves, a tap goes HOME (cf_save_poll) */
@@ -2296,6 +2299,11 @@ static void cf_ui_init(void)
         sq_from_loop();                          /* (a loop kept by 0.3.1 or before, or restored: a pattern now) */
         dm_load();                               /* (the drum machine's settings: in the loop's object, after it) */
         sq_resume();                             /* (what PLAY on HOME played before the power-off) */
+        /* A stale page would replace the resumed selection on the first frame. */
+        if (sqk.song && sq_st.song.n)
+            squ.pat = SQ_SONGPG;
+        else if (sqk.last < SQ_NPAT)
+            squ.pat = sqk.last;
     } else {
         sq_defaults();
     }

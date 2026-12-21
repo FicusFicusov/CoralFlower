@@ -3,7 +3,7 @@
   {
    "version": "8.1",
    "tag": "v8.1",
-   "sha256": "72afbc9a62e41012544c4e87d74ebfe4fca800f9539b54c0b29deb93b6bacbb2",
+   "sha256": "d0cf0fbe9e24f441f55ba29fdeb1cc9e33f1ca399816b94e9a00e1d919b10cec",
    "pkg": "coralflower-8.1.fwsc",
    "date": "2026-12-21",
    "title": "Play the FM-1 with a plant",
@@ -14,6 +14,7 @@
     "Record just the steps you want. With Biotron connected and its arpeggiator on, new or replaced steps on CHORDS and LAYER remember the style. Your other steps keep playing as before. Unplug Biotron and the live arpeggiator returns to its previous on or off setting. The recorded steps keep their styles.",
     "Play the same chord again with HOLD. Each press strikes the chord and bass again. HOLD is now on the same key in Top, Top Lock, Side and Side Lock.",
     "Plug in a USB MIDI keyboard. The FM-1 now starts in Auto and looks for a keyboard or computer on its own. The keyboard needs its own power or a powered hub. To choose manually, open GLOBAL > OTG & BLE and turn KNOB1 to Keyboard or Computer.",
+    "Open the sequencer where you left off. After a restart, the sequencer opens on the same pattern or song that PLAY starts from the main screen. Opening it while the music plays now shows the current pattern or SONG and keeps that selection for the next press of PLAY.",
     "Keep playing while Autosave works. The FM-1 saves changes to patterns, sounds and settings in the background so you can keep using the controls."
    ]
   },

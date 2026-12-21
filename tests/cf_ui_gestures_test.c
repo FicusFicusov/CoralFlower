@@ -405,6 +405,26 @@ static void check_ten_patterns(void)
     sq_defaults(); sq_load();
     CHECK(sq_st.song.n == 2 && sq_st.song.pat[0] == 8 && sq_st.song.pat[1] == 9,
           "song containing I/J survives Autosave and reload");
+
+    /* On HOME the transport can resume a different selection from the last
+     * editor page. Opening SEQ must follow it, including a song in progress. */
+    tap_button(EMU_B_HOME);
+    for (unsigned song = 0; song < 2; song++) {
+        squ.pat = 8;
+        sqk.song = 0;
+        cs.resume = CF_RESUME_ON | (song ? CF_RESUME_SONG : 9u);
+        sq_resume();
+        tap_button(EMU_B_PLAY);
+        CHECK(cf_sn.sq_on && !!cf_sn.sq_song == !!song && cf_sn.sq_pat == (song ? 8 : 9),
+              "HOME plays the resumed selection");
+        tap_button(EMU_B_SEQ);
+        tap_button(EMU_B_SEQ);
+        CHECK(cu.scr == SCR_SQ && squ.pat == (song ? SQ_SONGPG : 9),
+              "SEQ opens on the playing pattern or SONG");
+        CHECK(song ? sqk.song : sqk.last == 9, "opening the editor preserves the next PLAY");
+        tap_button(EMU_B_PLAY);
+        tap_button(EMU_B_HOME);
+    }
 }
 
 /* Buttons, encoder and note keys keep editing while the previous snapshot is
