@@ -44,7 +44,7 @@ static void persist_boot(void)
     uint32_t id = FL_FAR(fl_jedec_ram)();
     flash_ok = fm1_flash_supported(id);
 #ifdef CF_FLASH_COOP
-    st_flash.jedec = id;
+    st_flash_identify(id);
 #endif
     if (flash_ok) {                                        /* (8.0's cooperative writer: a reset mid-write left it suspended) */
         uint32_t s = FL_FAR(fl_status_ram)();

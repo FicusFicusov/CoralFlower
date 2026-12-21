@@ -14,6 +14,7 @@
  *   81 FLASH AUDIO -> schema 1, count, count x u32 (read-only)
  *   82 EVENT TRACE [lane, offset u32] -> schema 1, lane, metadata count, metadata u32[], event count, events
  *   86 RESET REPORT -> schema 1, count, count x u32 (read-only; tools/cf_reset_report.py)
+ *   87 USB HOST REPORT -> schema 1, byte count u14, pack7 bytes (read-only; fm1_install.py --usb-host-report)
  *
  * Objects. Those CoralFlower shares with ChoralRoot keep ChoralRoot's ids and formats (the sounds: a ChoralRoot backup's
  * sounds restore here, and back): 6, 7 the user sound banks (upreset.c, 2 x 16 records), 8 the FM6 patch bank
@@ -40,7 +41,7 @@
 #define CRB_HDR1 0x46u
 #define CRB_HDR2 0x4Cu
 enum { CRB_INFO = 1, CRB_LIST = 65, CRB_GET, CRB_PUT, CRB_RESTART = 72, CRB_USB_AUDIO = 80, CRB_FLASH_AUDIO = 81, CRB_EVENT_TRACE = 82, CRB_UI_STATS = 83, CRB_RENDER_STATS = 84,
-       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86 };
+       CRB_AUDIO_STATS = 85, CRB_RESET_REPORT = 86, CRB_USB_HOST_REPORT = 87 };
 #define CRB_VA 9u
 #define CRB_FM6S 10u                                 /* 10, 11: the FM6 patch store's halves */
 #define CFB_SET 30u                                  /* CoralFlower's settings record */
@@ -210,7 +211,7 @@ static void crb_list(void)
     uint32_t i, crc[CRB_N];
     st_hdr_t h;
     st_async_drain();
-    if (!cr_safe && !cfs_restore_lock && cfs_fnv(&cs, sizeof cs) != cfs_saved)
+    if (!cr_safe && !cfs_restore_lock && cfs_current_hash() != cfs_saved)
         cf_settings_write(0);                        /* a change not yet saved goes in first .. */
     if (!cr_safe && !cfs_restore_lock && sq_dirty)
         sq_save_write();                             /* .. the sequencer's too (playing or not: a backup is taken now) */
@@ -470,11 +471,18 @@ static uint32_t crb_put(const uint8_t *a, uint32_t n)
     return 0;
 }
 
-/* 85 AUDIO STATS (read-only, every build): the audio's time and voices, for tools/cf_audio_stats.py, which names the
- * values in this order. Only the window's longest half restarts with each read */
+static uint32_t cf_main_loop_max_ms;
+static void cf_main_loop_elapsed(uint32_t start_ms)
+{
+    uint32_t elapsed = fm1_ms - start_ms;
+    if (elapsed > cf_main_loop_max_ms) cf_main_loop_max_ms = elapsed;
+}
+
+/* 85 AUDIO STATS: append fields without moving older counters. The audio and
+ * main-loop window maxima restart on each read; includes drawing and idle. */
 static void crb_audio_stats(void)
 {
-    uint32_t v[52], k = 0, i;
+    uint32_t v[53], k = 0, i;
     v[k++] = fm1_ms;
     v[k++] = felucca_dbg.halves;
     v[k++] = felucca_dbg.late;
@@ -512,8 +520,10 @@ static void crb_audio_stats(void)
         v[k++] = vl_seg_max[i];
         vl_seg_max[i] = 0;
     }
-    while (k < NELEM(v))
+    while (k < 52u)
         v[k++] = 0;
+    v[k++] = cf_main_loop_max_ms;
+    cf_main_loop_max_ms = 0;
     crb_b(1); crb_b(NELEM(v));
     for (i = 0; i < NELEM(v); i++) crb_u32(v[i]);
 }
@@ -524,7 +534,7 @@ static void crb_audio_stats(void)
 static void st_flash_snapshot(uint32_t *v);
 static void crb_flash_audio(void)
 {
-    uint32_t v[10];
+    uint32_t v[13];
     st_flash_snapshot(v);                  /* main-loop counters; no write, reset or save */
     crb_b(1); crb_b(NELEM(v));
     for (uint32_t i=0;i<NELEM(v);i++) crb_u32(v[i]);
@@ -593,6 +603,27 @@ static void crb_reset_report(void)
     crb_b(NELEM(fields));
     for (i = 0; i < NELEM(fields); i++)
         crb_u32(fields[i]);
+}
+
+/* Searches survive Host Off, so a computer can read them without a reboot.
+ * Use the existing reply scratch; no flash write or counter reset. */
+static void crb_usb_host_report(void)
+{
+    uint32_t n;
+#if CR_USB_HOST
+    n = uh_report(CRB_DATA);
+#else
+    n = 202u;
+    memset(CRB_DATA, 0, n);
+    CRB_DATA[0] = 2;
+    CRB_DATA[198] = 3;
+    CRB_DATA[200] = (uint8_t)cf_usb_host_mode();
+    CRB_DATA[201] = (uint8_t)cf_usb_host_wanted();
+#endif
+    crb_b(2);
+    crb_b(n & 127u);
+    crb_b(n >> 7);
+    crb_pack(CRB_DATA, n);
 }
 
 /* ------------------------------------------------------------------ the dispatcher --- */
@@ -798,6 +829,10 @@ static int crb_handle(const uint8_t *f, uint32_t n)
     case CRB_RESET_REPORT:
         if (na) return 0;
         crb_reset_report();
+        break;
+    case CRB_USB_HOST_REPORT:
+        if (na) return 0;
+        crb_usb_host_report();
         break;
 #if CF_EVENT_DIAG
     case CRB_RENDER_STATS:

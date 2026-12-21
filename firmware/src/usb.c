@@ -74,6 +74,11 @@ static struct {
     uint32_t resets, setups, rx_pkts, tx_pkts, sof_seen, timeouts, no_sof;
     uint32_t suspends, max_gap, retries, frame_stalls;   /* diagnostics: suspend events, longest run of polls without SOF */
     uint16_t frame, frame_same;  /* last SOF frame number and how long it has not moved (x 10 ms) */
+#ifndef FELUCCA_LOADER
+    volatile uint8_t computer_seen;
+    uint8_t frame_valid, frame_tick;
+    uint32_t suspend_ms;
+#endif
     uint8_t detached;            /* usb_detach() was called: no retry */
     volatile uint8_t suspended;  /* bus idle > 3 ms (unplugged or host asleep): the UI hides "USB" */
     uint8_t last_setup[8];
@@ -1056,15 +1061,28 @@ static USB_OUTLINE void ep3_tx(void)                                /* <= 63 byt
 #endif
 
 
+#define UA_REPLUG_QUIET 1500u
+static void usb_suspend(void)
+{
+#if CR_USB_HOST
+    if (!usb.suspended) usb.suspend_ms = fm1_ms;
+#endif
+    usb.suspended = 1;
+}
+
 static USB_COLD void usb_bus_reset(void)
 {
 #if FELUCCA_UAC
     ua_hw_stop();
 #endif
     usb.resets++;
+#if CR_USB_HOST
+    usb.computer_seen = 1;
+#endif
     sie_wr(S_FADDR, 0);
     usb.config = 0;
     usb.suspended = 0;
+    usb.frame_same = 0;
     mo_r = mo_w;                                    /* nothing stale for the next host */
     usb.sx_on = 0;
 #if FELUCCA_OTA
@@ -1106,21 +1124,35 @@ static USB_OUTLINE void usb_poll(void)                  /* TIMER5 ISR, 2 kHz */
     } else if (++usb.no_sof > usb.max_gap) {
         usb.max_gap = usb.no_sof;
     }
-    if (usb.config) {                                   /* the frame number only advances with a real host */
+    /* The frame number advances only with a real computer. Auto also needs
+     * this evidence before SET_CONFIGURATION; a pending SOF bit is not enough. */
+#if CR_USB_HOST
+    if (++usb.frame_tick >= 20u) {
+        usb.frame_tick = 0;
+#else
+    if (usb.config) {
         static uint32_t tick;
-        if (++tick >= 20u) {                            /* every 20 polls = 10 ms */
-            uint16_t f;
+        if (++tick >= 20u) {
             tick = 0;
-            f = (uint16_t)(sie_rd(S_FRAME1) | (sie_rd(S_FRAME2) & 7u) << 8);
+#endif
+            uint16_t f = (uint16_t)(sie_rd(S_FRAME1) | (sie_rd(S_FRAME2) & 7u) << 8);
+#if CR_USB_HOST
+            if (!usb.timeouts && usb.frame_valid && f != usb.frame) {
+                usb.computer_seen = 1;
+#else
             if (f != usb.frame) {
-                usb.frame = f;
+#endif
                 usb.frame_same = 0;
                 usb.suspended = 0;
-            } else if (++usb.frame_same >= 10u && !usb.suspended) {   /* 100 ms frozen: unplugged / host asleep */
-                usb.suspended = 1;
-                usb.frame_stalls++;
+            } else if (usb.frame_same < 10u && ++usb.frame_same == 10u) {
+                if (!usb.suspended) { usb_suspend(); usb.frame_stalls++; }
             }
+            usb.frame = f;
+#if CR_USB_HOST
+            usb.frame_valid = (uint8_t)!usb.timeouts;
+#else
         }
+#endif
     }
     iu = sie_rd(S_INTRUSB);
 #ifdef FELUCCA_LOADER
@@ -1132,10 +1164,12 @@ static USB_OUTLINE void usb_poll(void)                  /* TIMER5 ISR, 2 kHz */
 #endif
     if (iu & 0x01u) {                                   /* suspend: the bus went idle */
         usb.suspends++;
-        usb.suspended = 1;
+        usb_suspend();
     }
-    if (iu & 0x02u)                                     /* resume */
+    if (iu & 0x02u) {                                   /* resume */
         usb.suspended = 0;
+        usb.frame_same = 0;
+    }
     if (iu & 0x04u)                                     /* bus reset */
         usb_bus_reset();
     if (it & 0x01u)
@@ -1165,6 +1199,18 @@ static USB_OUTLINE void usb_poll(void)                  /* TIMER5 ISR, 2 kHz */
 
 static void usb_start(void)                             /* boot, or main-loop retry while usb.up == 0 */
 {
+#if CR_USB_HOST
+    usb.computer_seen = usb.frame_valid = usb.frame_tick = 0;
+    usb.frame_same = 0;
+    usb.suspended = 0;
+    uh.device_wait = 0;
+    if (uh.mode == CF_USB_AUTO && uh.auto_state == UH_AUTO_DEVICE) {
+        uh.window_ms = fm1_ms;
+        if (!uh.window_len) uh.window_len = 2500u;
+        uh.device_windows++;
+        uh.device_started = 1;
+    }
+#endif
 #if FELUCCA_UAC
 #if FELUCCA_CDC
     usb_cdc_on = (uint8_t)((ua_off & UA_OFF_IN) || UAC_BLOCKED());
@@ -1199,8 +1245,14 @@ static void usb_device_retry(uint32_t now_ms)            /* caller has already c
         return;
     t = now_ms;
 #else
-    if (usb.up || usb.detached || now_ms - usb.retry_ms < 1000u)
-        return;
+    if (usb.up || usb.detached) return;
+#if CR_USB_HOST
+    if (uh.mode == CF_USB_AUTO && uh.auto_state == UH_AUTO_DEVICE) {
+        if (uh.device_wait && now_ms - usb.retry_ms < 1000u) return;
+        if (uh.device_started) return;                  /* even a dead SIE gets one try per window */
+    } else
+#endif
+    if (now_ms - usb.retry_ms < 1000u) return;
     usb.retry_ms = now_ms;
 #endif
     usb.retries++;
@@ -1253,6 +1305,15 @@ static void usb_replug(uint32_t now_ms)
     usb.suspended = 0;
     fm1_usb_off();
     usb.retry_ms = now_ms;
+#if CR_USB_HOST
+    /* A deliberate descriptor change is a new device window after the usual
+     * one-second detach. Keep the cycle from stealing that reattach. */
+    uh.device_started = 0;
+    uh.device_wait = 1;
+    usb.computer_seen = 0;
+    uh.window_len = 1500u;
+    uh.auto_state = UH_AUTO_DEVICE;
+#endif
 #if FELUCCA_CDC
     cdc.dtr = 0;                                        /* the console stops writing */
     cdc.rx_pend = 0;
@@ -1268,7 +1329,6 @@ static void usb_replug(uint32_t now_ms)
  * ever; the update itself runs in ota_session, which never returns here). And
  * never for nothing: with the console presented (USB Record Off, SAFE MODE) the rate option changes no byte the
  * host is given, so it is taken without leaving the bus */
-#define UA_REPLUG_QUIET 1500u
 static uint32_t ua_replugs;                             /* replugs made for an option (diagnostics, the tests) */
 static uint8_t ua_off_shown(uint8_t off)                /* what of ua_off the host can see */
 {

@@ -72,7 +72,7 @@ static struct {
  * as SWING plays them, the bar's step count: the next bar's first) */
 #define SQR_N 32u
 typedef struct {
-    uint8_t kind, pat, bar, n, note[6], root, nb, bass[2], single, rkey, h;
+    uint8_t kind, pat, bar, n, note[6], root, nb, bass[2], single, rkey, h, auto_full;
     uint16_t mask, btns;
     uint32_t t, dur;
 } sqr_ev_t;
@@ -107,7 +107,7 @@ static int sqp_holds(uint32_t part, uint32_t note)
     if (part == 0u || part == 2u) {              /* (a track's arpeggiator: the notes it sounds) */
         const cfa_t *a = &cfa_sq[part == 2u];
         if (a->on && a->n) {
-            if (a->cur == note)
+            if (a->cur_on && a->cur == note)
                 return 1;
             for (i = 0; i < a->sn; i++)
                 if (a->son[i] && a->snote[i] == note)
@@ -295,7 +295,11 @@ static void sqp_lane_kit(uint32_t l, uint32_t k, uint32_t lvl)   /* lvl: its lev
  * arpeggiator of its own, cf_arp.c's, with the ARP page's settings (the strum too), on the beat; the chord stays the
  * step's, so ARP off plays it whole again. While the keys sound on its part they take over (two arpeggios of one chord
  * ran over each other in a take) */
-static int sqp_arp_trk(const sq_pat_t *p, uint32_t tk) { return (tk == SQ_CHORDS || tk == SQ_LAYER) && (p->arp >> tk) & 1u; }
+static int sqp_arp_step(const sq_pat_t *p, const sq_ev_t *e)
+{
+    if (!((p->arp >> e->trk) & 1u)) return 0;
+    return sq_bio_style(e) ? !!(e->btns & SQ_BIO_PLAY) : !(p->arp & SQ_ARP_ONLY(e->trk));
+}
 static void sqp_arp_on(uint32_t tk, const sq_ev_t *e)
 {
     cf_chord_out_t o = {0};
@@ -309,6 +313,9 @@ static void sqp_arp_on(uint32_t tk, const sq_ev_t *e)
     o.root_pc = e->root;
     cfa_at = &cfa_sq[tk == SQ_LAYER];
     cfa.on = 1;
+    cfa.recorded_style = sq_bio_style(e);
+    if (cfa_mode() == CF_ARP_BIOTRON)
+        cfa.garden_position = sqp.nbar * SQ_U + e->pos;
     cfa_chord(&o, o.n);
     cfa_at = &cfa_k;
     sqp.aon |= (uint8_t)(1u << tk);
@@ -394,12 +401,13 @@ static void sqp_fire_now(const sq_pat_t *p, uint32_t tk, uint32_t u)
             sqp_bass_on(e->note, 1, off, 0);   /* (its own notes: no Glide of the chords') */
             return;
         }
-        if (tk == SQ_LAYER && sqp_arp_trk(p, SQ_LAYER)) {   /* (ARP on the track: its arpeggiator plays it) */
+        int arp = sqp_arp_step(p, e);
+        if (tk == SQ_LAYER && arp) {   /* (ARP on the track: its arpeggiator plays it) */
             sqp_layer_off();
             sqp_arp_on(SQ_LAYER, e);
             sqp.left[2] = off;
             sqp.lkey = e->rootkey;
-            sqp.lbtns = e->btns;
+            sqp.lbtns = e->btns & SQ_BUTTONS;
             return;
         }
         if (tk == SQ_LAYER) {                    /* (its own part, no bass) */
@@ -434,15 +442,15 @@ static void sqp_fire_now(const sq_pat_t *p, uint32_t tk, uint32_t u)
             sqp.ln = e->n;
             sqp.left[2] = off;
             sqp.lkey = e->rootkey;
-            sqp.lbtns = e->btns;
+            sqp.lbtns = e->btns & SQ_BUTTONS;
             return;
         }
-        gt = sqp_arp_trk(p, SQ_CHORDS) ? 0u : sqp_glide_ticks();
+        gt = arp ? 0u : sqp_glide_ticks();
         if (gt && (sqp.n || (cfp_cfg.glide_always && sqp.gn && cf_now_ms - sqp.gms < 4000u))) {
             sqp_chord_glide(e, gt, sqp.n != 0);  /* (the Glide: out of the last chord, as the keys' do) */
         } else {
             sqp_chord_off();                     /* (a chord strikes again whole: a sequencer's stab) */
-            if (sqp_arp_trk(p, SQ_CHORDS)) {     /* (ARP on the track: its arpeggiator plays the chord) */
+            if (arp) {                           /* (ARP on the track: its arpeggiator plays the chord) */
                 sqp_arp_on(SQ_CHORDS, e);
             } else {
                 for (j = 0; j < e->n; j++) {
@@ -458,13 +466,13 @@ static void sqp_fire_now(const sq_pat_t *p, uint32_t tk, uint32_t u)
             sqp.gnote[j] = e->note[j];
         sqp.left[0] = off;
         sqp.ckey = e->rootkey;
-        sqp.cbtns = e->btns;
+        sqp.cbtns = e->btns & SQ_BUTTONS;
         sqp.dn = e->n < 6u ? e->n : 6u;          /* (HOME shows it: cf_ui.c cf_feed_plant) */
         for (j = 0; j < sqp.dn; j++)
             sqp.dnote[j] = e->note[j];
         sqp.droot = e->root;
         sqp.dmask = e->mask;
-        sqp.dsingle = !e->btns;
+        sqp.dsingle = !(e->btns & SQ_BUTTONS);
         sqp.dser++;
         if (!sq_own(p, SQ_BASS) && e->nb && !((p->mute >> SQ_BASS) & 1u) && cfp_cfg.bass_on)   /* no bass steps:
                                                   * the chord's own bass (BASS muted: none; it sounded for a tick).
@@ -626,7 +634,8 @@ static void sqp_rec_chord(sqr_ev_t *e)
     e->root = o->root_pc;
     e->mask = (uint16_t)(o->mask & 0xFFFu);
     e->single = o->single;
-    e->btns = o->buttons;
+    e->btns = sq_capture_buttons(o->buttons);
+    e->auto_full = (cfp_cfg.bio_auto & BIO_AUTO_FULL) ? SQ_BIO_FULL : 0;
     e->nb = (uint8_t)(cfp.nb < 2u ? cfp.nb : 2u);
     e->bass[0] = cfp.bass[0];
     e->bass[1] = cfp.bass[1];
@@ -701,6 +710,15 @@ static void sqp_pre_flush(void)
 {
     sqr_ev_t e;
     sqp_pre.on = 0;
+    /* A held plant may repeat one pitch for the whole take, with no
+     * new key-down. Capture it on a blank part only. Overdubs still
+     * require a new onset, so arming REC cannot replace an old step. */
+    if (!sqp_pre.n && cf_bio_link && cfp_bio.live && cfc.hold && cfc.out.sounding &&
+        cfa_k.on && cfa_k.n && cfa_mode() == CF_ARP_BIOTRON &&
+        (sqp.rec == SQ_CHORDS || sqp.rec == SQ_LAYER) && !sq_count(&sq_st.pat[sqp.pat], sqp.rec)) {
+        sqp_rec_chord(&sqp_pre.e);
+        sqp_pre.n = sqp_pre.open = 1;
+    }
     if (!sqp_pre.n || sqp.rec == SQ_DRUMS)
         return;
     sqp_pre.n = 0;

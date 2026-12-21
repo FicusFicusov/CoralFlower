@@ -52,10 +52,11 @@ static uint8_t cfs_tidy;                  /* the flash is tidy (storage.c st_tid
 
 static uint8_t cfs_background_tidy;
 static void cfs_background_done(int rc);
-/* while the audio plays: the cooperative writer suspends an erase, the blocking one (8.0.1, as 0.7.1) waits for
- * silence, so a write that needs an erase is refused now and retried a second later */
+/* Re-evaluate on every submission: UCUN may have switched to the blocking
+ * writer since the previous save. A queued erase is gated by the driver too. */
 #ifdef CF_FLASH_COOP
-#define CFS_PLAY_HOW 0u
+static uint8_t st_coop_allowed;            /* driver state; also declared before it in host fixtures */
+#define CFS_PLAY_HOW (st_coop_allowed ? 0u : ST_NOERASE)
 #else
 #define CFS_PLAY_HOW ST_NOERASE
 #endif
@@ -175,11 +176,59 @@ static void cfs_sanitize(cf_set_t *s)
 }
 
 /* power-on: cs from flash, if a good record is there (1), else cs stays as it is (the defaults) */
+/* Keep v2 and the 188-byte record readable by older releases. These are
+ * reserved bytes of the wire image only, never read from live chord forms.
+ * In particular, assigning a new chord may change its struct padding. */
+_Static_assert(sizeof(cf_form_t) == 6 && __builtin_offsetof(cf_form_t, add) == 2 &&
+               CF_TOP_NBTN == 11 && CF_SIDE_NBTN >= 3 && sizeof(cf_bio_prefs_t) == 8, "settings wire extension");
+/* bio8 stored an extra mode in three reserved bytes, with ROOTS as
+ * its on-disk fallback. Retire that marker without changing the record. */
+static void cfs_clear_side_tag(cf_chord_cfg_t *chord)
+{
+    for (unsigned i = 0; i < 3; i++)
+        ((uint8_t *)&chord->side[i])[1] = 0;
+}
+static uint32_t cfs_snapshot(void)
+{
+    memcpy(&cf_rec.s, &cs, sizeof cs);
+    if (bio_pref.unlocked) {
+        uint8_t wire[11] = {'B', 'T', (uint8_t)(cs.arp.mode == CF_ARP_BIOTRON ? 0x81 : 1)};
+        memcpy(wire + 3, &bio_pref, sizeof bio_pref);
+        cfs_clear_side_tag(&cf_rec.s.chord);
+        for (unsigned i = 0; i < 11; i++)
+            ((uint8_t *)&cf_rec.s.chord.top[i])[1] = wire[i];
+        if (cs.arp.mode == CF_ARP_BIOTRON) cf_rec.s.arp.mode = CF_ARP_UP;
+    }
+    return cfs_fnv(&cf_rec.s, sizeof cf_rec.s);
+}
+static uint32_t cfs_current_hash(void)
+{
+    return bio_pref.unlocked ? cfs_snapshot() : cfs_fnv(&cs, sizeof cs);
+}
+static void cfs_read_bio(void)
+{
+    uint8_t wire[11];
+    for (unsigned i = 0; i < 11; i++) {
+        wire[i] = ((uint8_t *)&cs.chord.top[i])[1];
+        ((uint8_t *)&cs.chord.top[i])[1] = 0;
+    }
+    if (cs.arp.mode == CF_ARP_BIOTRON) cs.arp.mode = CF_ARP_UP;
+    if (wire[0] != 'B' || wire[1] != 'T' || (wire[2] & 0x7f) != 1) return;
+    cf_bio_prefs_t p;
+    memcpy(&p, wire + 3, sizeof p);
+    if (p.unlocked != 1 || p.taught > 1 || p.mode > BIO_KEYS || p.response > 3 || p.mute > 1 ||
+        p.style >= 16 || p.change > 100 || !p.seed || p.seed > 99) return;
+    cfs_clear_side_tag(&cs.chord);
+    bio_pref = p;
+    if ((wire[2] & 0x80u) && cs.arp.mode == CF_ARP_UP) cs.arp.mode = CF_ARP_BIOTRON;
+}
+
 static int cf_settings_load(void)
 {
     int n, rc = 0;
     uint32_t k;
     cfs_loaded = 0;
+    bio_pref = (cf_bio_prefs_t)CF_BIO_DEFAULT;
     if (cr_safe)
         return 0;
     st_check_blank(CF_SET_OBJ);
@@ -212,8 +261,9 @@ static int cf_settings_load(void)
         return 0;
     cs_defaults(&cs);
     memcpy(&cs, &cf_rec.s, cf_rec.size);
+    cfs_read_bio();
     cfs_sanitize(&cs);
-    cfs_saved = cfs_seen = cfs_fnv(&cs, sizeof cs);
+    cfs_saved = cfs_seen = cfs_current_hash();
     cfs_loaded = 1;
     return 1;
 }
@@ -226,8 +276,7 @@ static void cf_settings_record(void)
     cf_rec.magic = CF_SET_MAGIC;
     cf_rec.version = CF_SET_VERSION;
     cf_rec.size = sizeof(cf_set_t);
-    cf_rec.s = cs;
-    cf_rec.check = cfs_fnv(&cf_rec.s, sizeof cf_rec.s);
+    cf_rec.check = cfs_snapshot();
 }
 static int cf_settings_write(uint32_t how)
 {
@@ -497,11 +546,13 @@ static void cfs_background_done(int rc)
             CFD_EVENT(CFD_MAIN, CFD_SAVE_END, (uint32_t)rc & 65535u,
                       ((const cf_rec_t *)st_async.data)->check, cfs_saved);
         if (rc < 0) cfs_retry_ms = now + 1000u;
+        else if (cfs_background_tidy && rc == 1) cfs_tidy = 1;
         else if (!cfs_background_tidy) {
             cfs_saved = ((const cf_rec_t *)st_async.data)->check; cfs_tidy = 0;
         }
     } else if (obj == OBJ_CFPSND) {
         if (rc < 0) cfps_retry_ms = now + 1000u;
+        else if (cfs_background_tidy && rc == 1) cfps_tidy = 1;
         else if (!cfs_background_tidy) {
             cfps_saved = ((const cfps_rec_t *)st_async.data)->check; cfps_tidy = 0;
         }
@@ -513,7 +564,8 @@ static void cfs_background_done(int rc)
                 cfk_st[st].edited = 0;
                 if (!((const cfk_rec_t *)st_async.data)->edited) cfk_st[st].drop = 1;
             }
-        } else if (!cfs_background_tidy) {
+        } else if (cfs_background_tidy && rc == 1) cfk_st[st].tidy = 1;
+        else if (!cfs_background_tidy) {
             cfk_st[st].saved = ((const cfk_rec_t *)st_async.data)->check;
             cfk_st[st].tidy = 0;                  /* preserve any later drop */
         }
@@ -777,7 +829,7 @@ static void settings_poll(void)
         cfs_sound_ms = now;
     if (cs.arp_keep != cu.arp_on)                 /* (the ARP's on / off, kept: cf_ui.c cf_ui_init) */
         cs.arp_keep = cu.arp_on;
-    h = cfs_fnv(&cs, sizeof cs);
+    h = cfs_current_hash();
     if (h != cfs_seen) {
         cfs_seen = h;
         cfs_changed_ms = now;

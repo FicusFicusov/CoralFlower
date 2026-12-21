@@ -20,7 +20,7 @@ enum {
     SCR_N
 };
 /* GLOBAL's pages in their order (0.7.2-rc51, the owner: OTG & BLE before Channels) */
-enum { GLO_DISPLAY, GLO_MIDI, GLO_OTG, GLO_CHANNELS, GLO_PLAY, GLO_RESET, GLO_NPAGE };
+enum { GLO_DISPLAY, GLO_MIDI, GLO_OTG, GLO_CHANNELS, GLO_PLAY, GLO_RESET, GLO_BIOTRON, GLO_NPAGE };
 static const char *const SCR_NAME[SCR_N] = {"HOME", "CHORD", "ENVELOPE", "BASS", "SOUND", "GLOBAL", "EFFECTS",
                                              "ARPEGGIO", "METRONOME", "SAVE", "SEQUENCER",
                                              "PATTERN", "RHYTHM MACHINE"};

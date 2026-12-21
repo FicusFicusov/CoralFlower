@@ -11,14 +11,15 @@ static unsigned checks, failed;
 #include "cf_flash_model.h"
 static uint8_t nor[0x100000], snapshot[0x100000];
 static uint32_t abuf[256], st_holes, fm1_ms, audio_halves;
-static int irq_off;
+static int irq_off, test_silent = 1;
+#define ST_FLASH_SILENT() test_silent
 static uint32_t irq_save(void) { CHECK(!irq_off,"storage starts outside IRQ"); irq_off=1; return 0; }
 static void irq_restore(uint32_t f) { (void)f; CHECK(!fnor.busy,"IRQs require readable flash");irq_off=0; }
 static uint32_t fm1_ticks(void) { if(!irq_off)audio_halves++; return fls_ticks(); }
 static void fm1_wdt_feed(void) {}
 static int audio_loud(void) { return 1; }
 static int fl_read_slice_ram(uint32_t off,void *dst,uint32_t n) {
-    CHECK(!fnor.busy&&!fnor.suspended,"no data reads until full transaction completed");
+    CHECK(!fnor.busy,"reads only with NOR ready or safely suspended");
     if(off>sizeof nor||n>sizeof nor-off)return -8;
     return fls_read_bytes(off,dst,n);
 }
@@ -36,7 +37,9 @@ static int fl_read_slice_ram(uint32_t off,void *dst,uint32_t n) {
 
 static void start(unsigned chip,unsigned swap) {
     fnor_reset(nor,chip,swap);memset(&st_flash,0,sizeof st_flash);
-    memset(st_blank,0,sizeof st_blank);flash_ok=st_runtime=1;irq_off=0;
+    memset(st_blank,0,sizeof st_blank);flash_ok=st_runtime=1;irq_off=0;st_holes=0;test_silent=1;
+    st_flash_identify(chip?0xB36014u:0x856014u);
+    CHECK(flash_ok && st_coop_allowed,"both supported chips boot with cooperative writer");
 #ifdef ST_ASYNC
     memset(&st_async,0,sizeof st_async);memset(&st_io_job,0,sizeof st_io_job);
     st_io_active=st_io_result=0;
@@ -48,11 +51,20 @@ static void transactions(unsigned chip,unsigned swap) {
     CHECK(st_prog(0x9D000,data,sizeof data)==0,"full page write finishes");
     CHECK(!memcmp(nor+0x9D000,data,sizeof data),"program data exact");
     CHECK(fnor.programs==8&&fnor.suspends>0&&fnor.resumes>0,"32-byte commands actually suspend/resume");
+    uint8_t page[256];
+    CHECK(st_read(0x9D000,page,sizeof page)==0&&!memcmp(page,data,sizeof page),"full page reads back through driver");
+    for(unsigned i=0;i<256;i++)abuf[i]=8192;
     CHECK(st_erase(0x9D000)==0,"sector erase finishes");
     for(unsigned i=0;i<4096;i++)CHECK(nor[0x9D000+i]==255,"erase leaves all bytes erased");
     CHECK(!fnor.bad_progress&&!fnor.bad_read,"datasheet progress/read constraints");
     CHECK(!st_flash.over_budget&&st_flash.max_off_us<=450,"modeled blackout within USB budget");
-    CHECK(st_holes==0,"cooperative erase does not silence analogue DMA");
+    CHECK(st_holes==0&&abuf[0]==8192,"cooperative erase does not silence analogue DMA");
+    uint32_t diagnostic[13];
+    for(unsigned i=0;i<13;i++)diagnostic[i]=0xA5A5A5A5u;
+    st_flash_snapshot(diagnostic);
+    CHECK(diagnostic[0]==(chip?0xB36014u:0x856014u)&&diagnostic[3]==st_flash.slices,
+          "diagnostic retains the existing ten-field schema");
+    CHECK(!diagnostic[10]&&!diagnostic[11]&&!diagnostic[12], "appended fallback counters start clear");
     unsigned commands=fnor.commands;
     CHECK(st_prog(0x5000,data,1)<0&&st_erase(0x5000)<0,"app/loader writes rejected");
     CHECK(commands==fnor.commands,"invalid address does not touch SPI");
@@ -64,19 +76,27 @@ static void transactions(unsigned chip,unsigned swap) {
     CHECK(st_read(0xFFFFF,readback,2)<0&&st_read(0xFFFFFFFEu,readback,4)<0&&
           st_read(0,readback,0xFFFFFFFFu)<0,"out-of-chip and wrapping reads rejected");
     CHECK(commands==fnor.commands,"invalid full read range touches no SPI or destination");
-    flash_ok=0;CHECK(st_prog(0x9D000,data,1)<0&&st_erase(0x9D000)<0,"unknown chip rejected");
+    st_flash_identify(0x123456u);commands=fnor.commands;
+    CHECK(!flash_ok&&!st_coop_allowed&&st_prog(0x9D000,data,1)<0&&st_erase(0x9D000)<0&&
+          st_read(0x9D000,readback,1)<0,"unknown chip remains storage-disabled");
+#ifdef ST_ASYNC
+    CHECK(st_io_begin(0x9D000,data,1)<0,"unknown chip cannot start an async command");
+#endif
+    CHECK(commands==fnor.commands,"unknown chip never touches SPI");
     printf("TRANSACTIONS chip=%s sus=%s max_off_us=%u slices=%u\n",chip?"UCUN":"Puya",swap?"swapped":"section9.33",st_flash.max_off_us,st_flash.slices);
 }
 static void faults(unsigned chip,unsigned swap) {
     uint8_t data=0x42;
+    if (chip) return; /* UCUN recovery is checked separately below. */
     start(chip,swap);fnor.ignore_suspend=1;
-    CHECK(st_prog(0x9D000,&data,1)==-11,"ignored suspend reports failure");
+    CHECK(st_prog(0x9D000,&data,1)==0,"Puya ignored suspend recovers current command");
     CHECK(!fnor.busy&&!fnor.suspended,"error drains operation before XIP");
-    unsigned ops=fnor.commands;CHECK(st_prog(0x9D001,&data,1)<0&&fnor.commands==ops,"failure latches further writes until reboot");
+    CHECK(st_flash.fallbacks_done==1 && nor[0x9D000]==data && st_flash.fault==-11, "Puya failure redoes exact bytes and retains visible diagnostic fault");
+    unsigned ops=fnor.commands;CHECK(st_prog(0x9D001,&data,1)==0&&fnor.commands>ops&&st_coop_allowed&&!st_flash_failed,"verified Puya recovery permits further cooperative writes");
     start(chip,swap);fnor.ignore_resume=1;
     CHECK(setjmp(fnor_jump)==0? (st_prog(0x9D000,&data,1),0) : fnor.stop_count==1,"ignored resume cannot return to XIP with pending write");
     start(chip,swap);fnor.reject_wren=1;
-    CHECK(st_prog(0x9D000,&data,1)==-3&&!fnor.busy,"write protection is a safe error");
+    CHECK(st_prog(0x9D000,&data,1)==-3&&!fnor.busy&&st_flash_failed,"unverified recovery is a latched safe error");
     start(chip,swap);fnor.stuck_busy=1;fnor.ignore_suspend=1;
     CHECK(setjmp(fnor_jump)==0? (st_erase(0x9D000),0) : fnor.stop_count==1,"stuck busy is fail-stop in RAM");
     start(chip,swap);fnor.spi_fail=1;
@@ -97,6 +117,93 @@ static void save_case(unsigned kind,const uint8_t *data) {
     if(kind==2) (void)st_tidy(ST_LOG_OBJ);
     else (void)st_put(ST_LOG_OBJ,data,200,kind==1?ST_NOERASE:ST_ROLL);
 #endif
+}
+/* Exercise both asynchronous completion entries as well as the sync writer. */
+static int recovery_command(uint32_t off,const uint8_t *data,uint32_t n,unsigned finish) {
+#ifdef ST_ASYNC
+    int rc=st_io_begin(off,data,n);
+    if (rc<0) return rc;
+    if (finish) return st_io_finish();
+    while (st_io_active) { audio_halves++; rc=st_io_poll(); }
+    return rc;
+#else
+    (void)finish;
+    return n ? st_prog(off,data,n) : st_erase(off);
+#endif
+}
+static void ucun_recovery(unsigned swap,unsigned erase,unsigned finish) {
+    uint8_t data[32],got[32];memset(data,0x32,sizeof data);
+    const uint32_t off=0x9D000,n=erase?0u:sizeof data;
+    start(1,swap);memset(nor,255,sizeof nor);
+    fnor.fail_suspends=1;
+    CHECK(recovery_command(off,data,n,finish)==0,"one failed suspend is redone immediately");
+    CHECK(fnor.injected_suspends==1&&st_flash.failures_in_row==1&&st_flash.fallbacks_done==1&&
+          st_flash.errors==1&&!st_flash.fault&&st_coop_allowed,"one failure retains cooperative mode after verified redo");
+    CHECK((erase?fnor.erases:fnor.programs)==2,"negative result is redone even when drain left correct data");
+    CHECK(st_read(off,got,sizeof got)==0&&(!erase?!memcmp(got,data,sizeof got):got[0]==255),"redo data reads back intact");
+    unsigned suspends=fnor.suspend_commands;
+    CHECK(recovery_command(off,data,n,finish)==0&&fnor.suspend_commands>suspends&&
+          !st_flash.failures_in_row&&st_coop_allowed,"normal operation after one failure cooperates and resets streak");
+
+    start(1,swap);memset(nor,255,sizeof nor);
+    for(unsigned i=0;i<5;i++) {
+        fnor.fail_suspends=i!=2;
+        CHECK(recovery_command(off,data,n,finish)==0,"two failures, success, two failures all recover");
+        unsigned streak=i<2?i+1:i==2?0:i-2;
+        CHECK(st_coop_allowed&&st_flash.failures_in_row==streak,"only consecutive cooperative failures count");
+    }
+    CHECK(st_flash.fallbacks_done==4&&!st_flash.fault,"four separated failures never switch writer");
+
+    start(1,swap);memset(nor,255,sizeof nor);fnor.fail_suspends=3;
+    for(unsigned i=0;i<3;i++) {
+        CHECK(recovery_command(off,data,n,finish)==0,"consecutive failed commands are recovered");
+        CHECK(st_flash.failures_in_row==i+1&&st_coop_allowed==(i<2),"blocking switch occurs exactly at third failure");
+    }
+    CHECK(fnor.injected_suspends==3&&st_flash.fallbacks_done==3&&!st_flash.fault,"all three failed commands receive verified redo");
+    unsigned steps=fnor.steps,resumes=fnor.resume_commands;suspends=fnor.suspend_commands;
+    for(unsigned i=0;i<256;i++)abuf[i]=8192;
+    unsigned holes=st_holes;
+    CHECK(recovery_command(off,0,0,finish)==0&&recovery_command(off,data,sizeof data,finish)==0,"blocking erase and program work after fallback");
+    CHECK(st_read(off,got,sizeof got)==0&&!memcmp(got,data,sizeof got),"fallback retains exact data");
+    CHECK(fnor.steps==steps&&fnor.suspend_commands==suspends&&fnor.resume_commands==resumes,"no further slices or suspend/resume after fallback");
+    CHECK(st_holes==holes+1&&!abuf[0],"blocking erase silences audio and accounts for hole");
+    start(1,swap);
+    CHECK(st_coop_allowed&&!st_flash.failures_in_row&&!st_flash.fallbacks_done,"power-on resets fallback and failure counters");
+    CHECK(st_read(off,got,sizeof got)==0&&!memcmp(got,data,sizeof got),"fallback data survives reboot");
+
+    start(1,swap);memset(nor,0,sizeof nor);
+    fnor.wrong_erases=erase;fnor.wrong_programs=!erase;
+    if(!erase)memset(nor+off,255,sizeof data);
+    CHECK(recovery_command(off,data,n,finish)==0,"silent wrong program or erase is recovered");
+    CHECK(fnor.injected_programs+fnor.injected_erases==1&&st_flash.errors==1&&
+          st_flash.fallbacks_done==1&&st_flash.failures_in_row==1&&st_coop_allowed,"readback detects silent mismatch and preserves cooperative eligibility");
+    CHECK((erase?fnor.erases:fnor.programs)==2,"silent mismatch invokes blocking redo");
+    CHECK(st_read(off,got,sizeof got)==0&&(!erase?!memcmp(got,data,sizeof got):got[0]==255),"silent error redo verifies exact bytes");
+    printf("UCUN RECOVERY sus=%u erase=%u finish=%u failures=1,2+success+2,3 silent=checked\n",swap,erase,finish);
+}
+static void ucun_redo_records(unsigned swap,unsigned erase) {
+    uint8_t before[200],after[200],got[200];
+    memset(before,0x32,sizeof before);memset(after,0x64,sizeof after);
+    start(1,swap);memset(nor,255,sizeof nor);
+    CHECK(st_put(ST_LOG_OBJ,before,sizeof before,ST_ROLL)==0,"redo fixture has committed old copy");
+    if(erase)memset(nor+st_sector(ST_LOG_OBJ,1),0x55,4096);
+    memcpy(snapshot,nor,sizeof nor);
+    start(1,swap);st_check_blank(ST_LOG_OBJ);fnor.wrong_programs=1;
+    save_case(0,after);
+    CHECK(fnor.injected_programs==1&&st_flash.fallbacks_done==1&&!st_flash.fault,"record's silent wrong program was detected and redone");
+    start(1,swap);
+    CHECK(st_load(ST_LOG_OBJ,got,sizeof got)==sizeof got&&!memcmp(got,after,sizeof got),"silent program recovery survives reboot as complete new record");
+
+    memcpy(nor,snapshot,sizeof nor);start(1,swap);
+    st_check_blank(ST_LOG_OBJ);
+    fnor.fail_suspends=1;fnor.cut_in_blocking=1;
+    int jump=setjmp(fnor_jump);
+    if(!jump) { save_case(0,after); CHECK(0,"power cut must occur inside blocking redo"); }
+    else CHECK(jump==2&&fnor.blocking&&fnor.busy&&st_flash.fallbacks_done==1&&
+               fnor.injected_suspends==1&&fnor.op==(erase?0x20:0x02),"cut interrupts the actual blocking redo command");
+    start(1,swap);
+    CHECK(st_load(ST_LOG_OBJ,got,sizeof got)==sizeof got&&!memcmp(got,before,sizeof got),"power cut during redo leaves old committed copy readable");
+    printf("UCUN REDO RECORD sus=%u erase=%u silent_reboot=PASS redo_cut=PASS\n",swap,erase);
 }
 static void cuts(unsigned chip,unsigned swap,unsigned kind) {
     uint8_t before[200],after[200],got[200];
@@ -257,11 +364,87 @@ static void legacy_sound_migration(unsigned chip) {
     printf("SOUND MIGRATION chip=%u cut_points=%u\n",chip,total);
 }
 
+static void puya_record_recovery(void)
+{
+    uint8_t before[200],after[200],got[200];
+    memset(before,0x32,sizeof before);memset(after,0x64,sizeof after);
+    for(unsigned silent=0;silent<2;silent++) {
+        start(0,0);memset(nor,255,sizeof nor);
+        CHECK(st_put(ST_LOG_OBJ,before,sizeof before,ST_ROLL)==0,"Puya baseline committed");
+        fnor.fail_suspends=!silent;fnor.wrong_programs=silent;
+        save_case(0,after);
+        CHECK(st_flash.fault<0 && st_flash.errors==1 && st_flash.fallbacks_done==1 &&
+              !st_flash_failed && st_coop_allowed,"Puya recovery remains visible and cooperative");
+        CHECK(st_load(ST_LOG_OBJ,got,sizeof got)==sizeof got && !memcmp(got,after,sizeof got),
+              "Puya entire record commits after one recovered command");
+        start(0,0);
+        CHECK(st_load(ST_LOG_OBJ,got,sizeof got)==sizeof got && !memcmp(got,after,sizeof got),
+              "Puya recovered save survives reboot");
+    }
+    printf("PUYA_RECOVERY negative_and_silent=PASS complete_record_reboot=PASS diagnostic_visible=PASS\n");
+}
+
+#ifdef ST_ASYNC
+static void background_read_and_silence(void)
+{
+    uint8_t data[32]; memset(data, 0x32, sizeof data);
+    start(0,0); memset(nor,255,sizeof nor);
+    CHECK(st_io_begin(0x9D000,0,0)==0,"queue suspended erase read fixture");
+    audio_halves++; CHECK(st_io_poll()==1 && fnor.suspended,"fixture erase is suspended");
+    unsigned slices=st_flash.slices;
+    CHECK(st_read(0x9E000,data,sizeof data)==0 && fnor.suspended,
+          "disjoint foreground read leaves erase suspended");
+    CHECK(st_read(0x9D000,data,sizeof data)==-8 && fnor.suspended && st_flash.slices==slices,
+          "overlapping read refuses without draining erase or blocking main loop");
+    CHECK(st_io_finish()==0,"explicit flush still drains suspended erase");
+    start(1,0); memset(nor,255,sizeof nor); fnor.fail_suspends=3;
+    for(unsigned i=0;i<3;i++)CHECK(recovery_command(0x9D000,data,sizeof data,0)==0,"enter fallback mode");
+    CHECK(!st_coop_allowed,"silence fixture entered blocking mode");
+    unsigned erases=fnor.erases,suspends=fnor.suspend_commands;
+    test_silent=0;
+    CHECK(st_io_begin(0x9E000,0,0)==0,"queue blocking erase during sound");
+    for(unsigned i=0;i<10;i++)CHECK(st_io_poll()==1,"blocking erase waits for silence");
+    CHECK(fnor.erases==erases && fnor.suspend_commands==suspends,"waiting erase touches no commands");
+    test_silent=1;CHECK(st_io_poll()==0 && fnor.erases==erases+1,"silence permits queued blocking erase");
+    CHECK(fnor.suspend_commands==suspends,"fallback never suspends again");
+    printf("BACKGROUND_READ suspended_disjoint=PASS overlap_nonblocking=PASS fallback_silence=PASS\n");
+}
+#endif
+
+static void program_budget(void)
+{
+    uint8_t page[256]; memset(page, 0xA5, sizeof page);
+    static const unsigned sizes[] = {32,48,64,128,256};
+    for (unsigned bus=2; bus<=4; bus+=2) for (unsigned i=0;i<5;i++) {
+        start(0,0); memset(nor,255,sizeof nor); fnor.byte_us=bus;
+        fls_job_t j={0}; j.off=0x9D000; j.src=page; j.n=sizes[i];
+        uint64_t begin=fnor.ticks;
+        int rc=fls_step(&j); /* Measure candidates independently of production cap. */
+        unsigned us=(unsigned)((fnor.ticks-begin)/24u);
+        CHECK(rc==1,"budget sample suspends a real program command");
+        if(j.n==FLS_PROGRAM_BYTES) CHECK(us<=450,"selected program size meets worst modeled bus budget");
+        printf("PROGRAM_BUDGET bytes=%u spi_us=%u irq_off_us=%u eligible=%u\n",j.n,bus,us,us<=450);
+        fls_drain();
+    }
+}
+
 int main(int argc,char **argv) {
     for(unsigned chip=0;chip<2;chip++)for(unsigned swap=0;swap<2;swap++) {
         transactions(chip,swap);if(argc>1)continue;faults(chip,swap);
         for(unsigned kind=0;kind<3;kind++)cuts(chip,swap,kind);
     }
+    for(unsigned swap=0;swap<2;swap++)for(unsigned erase=0;erase<2;erase++) {
+        ucun_recovery(swap,erase,0);
+#ifdef ST_ASYNC
+        ucun_recovery(swap,erase,1);
+#endif
+        ucun_redo_records(swap,erase);
+    }
+#ifdef ST_ASYNC
+    background_read_and_silence();
+#endif
+    puya_record_recovery();
+    program_budget();
     update_scratch();
     legacy_sound_migration(0);legacy_sound_migration(1);
     printf("FLASH checks=%u failures=%u\n",checks,failed);return failed?1:0;

@@ -331,7 +331,7 @@ void emu_fw_dump(void)
     }
     printf("\n");
     printf("  screen %s  algo %u quantize %u key %u scale %u octave %d glide %u\n", SCR_NAME[cu.scr],
-           (unsigned)cs.chord.algo, (unsigned)cs.chord.quantize, (unsigned)cs.chord.tonic, (unsigned)cs.chord.scale,
+           (unsigned)cs.chord.algo, (unsigned)ui_quantize(), (unsigned)cs.chord.tonic, (unsigned)cs.chord.scale,
            (int)cs.chord.octave,
            (unsigned)(trk[0].p[P_GLIDE] > 0 ? cfe_glide_ms(trk[0].p[P_GLIDE]) : 0u));   /* (GLIDE: the chord sound's, 0.5) */
     cf_chord_name(cf_sn.out.root_pc, cf_sn.out.mask, cf_sn.out.bass_pc, &cu_spell, nm);

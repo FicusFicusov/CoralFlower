@@ -17,6 +17,7 @@
 #define TRK_GLIDE(t) ((t)->p[P_GLIDE])               /* a part's portamento (CoralFlower: the LAYER's alone; the chords'
                                                       * glide is its player's, cf_play.c) */
 #endif
+static uint16_t voice_rise;                            /* scoped to new live voices, never the track fader */
 static uint32_t vage;                                   /* voice ages: one clock for every part */
 static int32_t lfo_wave(track_t *t, uint32_t ph)
 {
@@ -681,6 +682,7 @@ static void voice_start(track_t *t, voice_t *v, uint32_t note, uint32_t vel, int
     v->active = 1;
     v->stage = 1;
     v->age = ++vage;
+    v->rise = voice_rise;
     v->pitch16 = (int32_t)note * 16;
     v->mvel = t->m_vel;                                 /* mod.c: the note's VEL and RAND */
     v->mrnd = t->m_rnd;
@@ -1141,6 +1143,12 @@ static uint32_t track_render_x(track_t *t, int32_t *out, int32_t *side, uint8_t 
                 m.amp1 = mulq15(m.amp1, 32767 - mulq15((lfo + 32768) >> 1, p[P_LD_AMP] * 258));
             if (fade)                                   /* linear to 0 over the fade */
                 m.amp1 = m.amp1 * (int32_t)(t->xf - 1u) / (int32_t)XF_BLOCKS;
+            /* Use the ordinary amplitude interpolation (also FM6 and VA).
+             * Velocity, envelopes, filters and the other parts stay intact. */
+            if (v->rise) {
+                v->rise = v->rise > n ? v->rise - n : 0;
+                if (v->rise) m.amp1 = mulq15(m.amp1, 32768 - v->rise);
+            }
             m.amp0 = v->env_out;
             v->env_out = m.amp1;
         }

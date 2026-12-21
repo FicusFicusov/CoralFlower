@@ -90,8 +90,8 @@ static void sq_hint_once(uint32_t bit);
 #define SQ_ST(p) sq_steps((p), squ.trk, squ.bar)    /* the frame's bar's steps in the open track */
 #define SQ_SU(p) (SQ_U / SQ_ST(p))               /* .. a step's time there (1/24 of a beat) */
 /* ------------------------------------------------------------- flash --- */
-/* the patterns and the song in flash, seven objects of sq_st, written once a change has rested and nothing sounds
- * (an erase stops the audio ~45 ms: never while the sequencer plays), only the objects that changed */
+/* Patterns and song: seven A/B objects, one immutable chunk per background job.
+ * Only changed chunks are written; explicit backup and boot migration may wait. */
 #define SQ_CHUNK 3840u
 #define SQ_NCHUNK 7u
 static uint32_t sq_chunk_obj(uint32_t k) { return k < 6u ? OBJ_CFSEQ0 + k : OBJ_CFSEQ6; }
@@ -246,7 +246,7 @@ static void sq_sanitize(void)
         if (p->tonic >= 12u) p->tonic = 0;
         if (p->scale >= CF_NSCALES) p->scale = 0;
         if (p->swing > 100u) p->swing = 100;
-        p->arp &= (1u << SQ_CHORDS) | (1u << SQ_LAYER);
+        p->arp &= SQ_ARP_TRACKS | (SQ_ARP_TRACKS << 4);
         p->mute &= (1u << SQ_NTRK) - 1u;
         for (j = 0; j < SQ_NLANE; j++) {
             if (p->dkit[j] >= SQ_NKIT) p->dkit[j] = p->kit;
@@ -266,9 +266,11 @@ static void sq_sanitize(void)
                 if (e->bass[b] > 127u) e->bass[b] = 127;
             if (e->root >= 12u) e->root = 0;
             e->mask &= 0xFFFu;
-            e->btns &= (1u << CF_TOP_NBTN) - 1u;
+            if (e->trk == SQ_BASS || !sq_bio_style(e)) e->btns &= SQ_BUTTONS;
+            uint8_t full = sq_bio_style(e) ? e->algo_oct & SQ_BIO_FULL : 0;
             e->algo_oct &= 31u;
             if ((e->algo_oct >> 2) > 6u) e->algo_oct = (uint8_t)((e->algo_oct & 3u) | (6u << 2));
+            e->algo_oct |= full;
             /* rootkey >= CF_NKEYS is ignored, including recorded MIDI roots. */
         }
     }
@@ -366,7 +368,7 @@ static void sq_load(void)                        /* power-on */
         sq_saved[k] = ok && ((got >> k) & 1u) && !(repaired && !k) && sq_saved[k] == h ? h : ~h;
     }
 }
-#ifdef CF_FLASH_COOP
+#if defined(CF_FLASH_COOP) || defined(ST_ASYNC)
 /* Note pumping can edit the current drum pattern or append to the song. It
  * cannot navigate to another pattern (buttons/encoders are not pumped). Keep
  * those two mutable pieces stable for this save, without copying all patterns.
@@ -374,8 +376,13 @@ static void sq_load(void)                        /* power-on */
 static struct {
     sq_pat_t pat;
     sq_song_t song;
-    uint8_t chunk[SQ_CHUNK];
+    union {
+        uint8_t chunk[SQ_CHUNK];
+        cfl_data_t loop;                       /* boot import ends before the first chunk is built */
+    };
+    uint32_t hash, index;
 } sq_save_view __attribute__((section(".pool"), aligned(4)));
+_Static_assert(sizeof(cfl_data_t) <= SQ_CHUNK, "legacy loop shares the save chunk without growing the pool");
 static void sq_save_overlay(uint32_t off, uint32_t len, uint32_t at, const void *src, uint32_t n)
 {
     uint32_t a = off > at ? off : at, b = off + len < at + n ? off + len : at + n;
@@ -386,6 +393,7 @@ static void sq_save_write(void)                  /* the objects that changed, no
 {
     uint32_t k, now = cu.now;
     int err = 0;
+    st_async_drain();                          /* release the borrowed chunk before reusing it */
     sq_st.magic = SQ_MAGIC;
     sq_st.size = sizeof sq_st;
     sq_st.check = cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song));
@@ -420,13 +428,39 @@ static void sq_save_write(void)                  /* the objects that changed, no
 #endif
     sq_retry_ms = err ? now + 1000u : 0u;        /* (a flash error: once more a second later) */
 }
-static void sq_save_poll(void)                   /* every frame */
+static void sq_save_done(int rc)
 {
-    uint32_t now = cu.now;
-    if (!sq_dirty || cr_safe || cfs_restore_lock || !cu.booted || now - sq_changed_ms < CF_SET_QUIET_MS || cf_sn.sq_on ||
-        now - cfs_sound_ms < CF_SET_SILENT_MS || (sq_retry_ms && (int32_t)(now - sq_retry_ms) < 0))
+    if (rc < 0) sq_retry_ms = fm1_ms + 1000u;
+    else sq_saved[sq_save_view.index] = sq_save_view.hash;
+    /* Other chunks, or edits made after the snapshot, still need a pass. */
+    sq_dirty = 1;
+}
+static void sq_save_poll(void)                   /* every frame, never waits for flash */
+{
+    uint32_t now = cu.now, k;
+    if (!sq_dirty || cr_safe || cfs_restore_lock || !cu.booted || st_async_busy() ||
+        now - sq_changed_ms < CF_SET_QUIET_MS ||
+        (sq_retry_ms && (int32_t)(now - sq_retry_ms) < 0))
         return;
-    sq_save_write();
+    sq_st.magic = SQ_MAGIC;
+    sq_st.size = sizeof sq_st;
+    sq_st.check = cfs_fnv(&sq_st.song, sizeof sq_st - __builtin_offsetof(sq_store_t, song));
+    for (k = 0; k < SQ_NCHUNK && sq_chunk_len(k); k++) {
+        uint32_t n = sq_chunk_len(k);
+        const uint8_t *src = (const uint8_t *)&sq_st + k * SQ_CHUNK;
+        uint32_t h = cfs_fnv(src, n);
+        if (h == sq_saved[k]) continue;
+        memcpy(sq_save_view.chunk, src, n);
+        sq_save_view.hash = h; sq_save_view.index = k;
+        if (st_async_put_ref(sq_chunk_obj(k), sq_save_view.chunk, n,
+                            ST_ROLL | (now - cfs_sound_ms >= CF_SET_SILENT_MS ? 0u : CFS_PLAY_HOW),
+                            sq_save_done) < 0)
+            sq_retry_ms = now + 1000u;
+        else sq_retry_ms = 0;
+        return;
+    }
+    sq_dirty = 0;
+    sq_retry_ms = 0;
 }
 
 /* where the keys' chords sound: the LAYER's part while the LAYER is open, else the chord part */
@@ -452,8 +486,14 @@ static int sq_screen(uint32_t s) { return s == SCR_SQ || s == SCR_SQED; }
 static uint8_t sq_keys_arp(void)
 {
     if ((cu.scr != SCR_SQED && cu.scr != SCR_SQ) || squ.pat >= SQ_NPAT)
-        return cu.arp_on;
-    return (uint8_t)((squ.trk == SQ_CHORDS || squ.trk == SQ_LAYER) && (sq_st.pat[squ.pat].arp >> squ.trk) & 1u);
+        return ui_arp_on();
+    if (squ.trk != SQ_CHORDS && squ.trk != SQ_LAYER) return 0;
+    unsigned arp = sq_st.pat[squ.pat].arp;
+    if (bio.key_session && bio_arp()) {
+        if (bio.track_manual[squ.pat] & (1u << squ.trk)) return (arp >> squ.trk) & 1u;
+        return ui_arp_on();
+    }
+    return !(arp & SQ_ARP_ONLY(squ.trk)) && ((arp >> squ.trk) & 1u);
 }
 static void sq_undo_poll(void);
 static void sq_touch(void);
@@ -467,6 +507,15 @@ static void sq_arp_toggle(void)
     sq_undo_poll();
     sq_touch();
     p->arp ^= (uint8_t)(1u << squ.trk);
+    /* An explicit ARP press affects the whole part. A future REC can
+     * then add a new style without waking earlier bypassed steps. */
+    for (unsigned i = 0; i < p->nev; ++i) {
+        sq_ev_t *e = &p->ev[i];
+        if (e->trk != squ.trk || !sq_bio_style(e)) continue;
+        if (p->arp & (1u << squ.trk)) e->btns |= SQ_BIO_PLAY;
+        else e->btns &= (uint16_t)~SQ_BIO_PLAY;
+    }
+    if (bio.key_session) bio.track_manual[squ.pat] |= (uint8_t)(1u << squ.trk);
     str_cpy(m, (p->arp >> squ.trk) & 1u ? "ARP on: " : "ARP off: ", sizeof m);
     str_cpy(m + str_len(m), SQ_TRK_NAME[squ.trk], 8);
     cf_message(m);
@@ -667,8 +716,9 @@ static void sq_write_poll(void)
     if (was_on && !cf_sn.sq_on)                  /* (PLAY's stop: the frame back) */
         squ.nofr = 0;
     was_on = cf_sn.sq_on;
-    if (squ_rec_on() || squ.nofr || squ.mv) {    /* (a take writes by time, not into the frame; the frame hidden or
-                                                  * a chord carried: the keys sound, nothing is written) */
+    /* A free-running plant is not a deliberate press in the edit frame.
+     * REC still receives it through the independent audio-side queue. */
+    if (bio.guide || bio.waiting || cf_sn.plant_live || squ_rec_on() || squ.nofr || squ.mv) {
         squ.serial = o->serial;
         squ.writing = 0;
         return;
@@ -710,13 +760,16 @@ static void sq_write_poll(void)
             if (e.rootkey >= CF_NKEYS)
                 e.rootkey = 0xFF;                /* (a root from outside: as written, no key's light; 0.4.x reads it) */
             fm1_irq_on();
-            e.btns = (uint16_t)o->buttons;
+            e.btns = sq_capture_buttons(o->buttons);
             e.algo_oct = (uint8_t)((cs.chord.algo & 3u) | (uint32_t)(cs.chord.octave + 3) << 2);
-            p->tonic = cs.chord.tonic;           /* (the key it is written in: a fixed pattern names it) */
-            p->scale = cs.chord.scale;
-            if (sq_put(p, &e) < 0)
+            if (bio.arp_auto & BIO_AUTO_FULL) e.algo_oct |= SQ_BIO_FULL;
+            if (sq_put_played(p, &e) < 0) {
                 cf_message("Pattern full");
-            sq_touch();
+            } else {
+                p->tonic = cs.chord.tonic;       /* (the key it is written in: a fixed pattern names it) */
+                p->scale = cs.chord.scale;
+                sq_touch();
+            }
             squ.writing = 1;
         }
     }
@@ -917,7 +970,7 @@ static void sq_edit_poll(void)                   /* every frame: EDIT let go in 
         sq_ev_t v = p->ev[squ.mvi];
         uint32_t i, vs, vr = 0xFFFFFFFFu;
         int at;
-        sq_del(p, squ.mvi);
+        sq_unlink(p, squ.mvi);                  /* moving the last tagged step keeps its ARP switch */
         vs = sq_ev_start(p, &v);
         for (i = 0; i < p->nev; i++)             /* (its line ends where the next chord begins: a chord under its line
                                                   * stays; only one where it lands is replaced. rc4 put it whole, and
@@ -1342,11 +1395,12 @@ static void sq_rec_poll(void)
                                                   * the UI got there wrote a legato change as the chord before) */
             (void)k;
             v.algo_oct = (uint8_t)((cs.chord.algo & 3u) | (uint32_t)(cs.chord.octave + 3) << 2);
+            v.algo_oct |= e.auto_full;
 #ifdef CF_TRACE
             fprintf(stderr, "take: %c bar %u step %u of %u (t %u)\n", 'A' + e.pat % SQ_NPAT, (unsigned)bar + 1u,
                     (unsigned)step, (unsigned)st, (unsigned)e.t);
 #endif
-            if (sq_put(p, &v) >= 0) {
+            if (sq_put_played(p, &v) >= 0) {
                 squ.ropen = 1;
                 squ.rbar = (uint8_t)bar;
                 squ.rpos = v.pos;
@@ -1512,7 +1566,7 @@ static void sq_home_rec_r(uint32_t r, int counted)
     sq_take_grid(p, SQ_CHORDS);                  /* (16 steps a bar, the take's grid) */
     p->tonic = cs.chord.tonic;
     p->scale = cs.chord.scale;
-    if (cu.arp_on)                               /* (ARP on under the keys: on the track too, so it plays as heard) */
+    if (ui_arp_on() && !(bio.key_session && bio_arp()))   /* Biotron enables only steps actually written */
         p->arp |= (uint8_t)(1u << SQ_CHORDS);
     if (under)
         dm_fill(p, r, live ? cf_sn.dm_bar : 0u);
@@ -1598,7 +1652,6 @@ static void sq_home_undo(void)                   /* REC held */
  * and each chord is written where it began, as long as it sounded, its bass with it; 8 bars at most (a longer loop's
  * rest is left out). The pattern follows the key, as the loop did. Written to flash at once, then the loop leaves it.
  * No free pattern: the loop stays for the next power-on, and a message says so */
-static cfl_data_t sq_loop_buf __attribute__((section(".pool")));
 static int sq_bass_of(const cf_chord_out_t *o, uint8_t out[2])   /* (cf_play.c cfp_bass_notes_of, on the settings) */
 {
     int n = 0, b;
@@ -1631,7 +1684,11 @@ static void sq_loop_put(sq_pat_t *p, const sq_ev_t *v, uint32_t t0, uint32_t t1)
 }
 static void sq_from_loop(void)
 {
-    cfl_data_t *d = &sq_loop_buf;
+    /* Only cf_ui_init calls this in production, before autosave starts.
+     * Also release a borrowed chunk if import is invoked with a job pending.
+     * Storage's input pump cannot start a save or write this scratch buffer. */
+    st_async_drain();
+    cfl_data_t *d = &sq_save_view.loop;
     static cf_chord_t c;                         /* (static: not on the stack) */
     cf_chord_cfg_t g = cs.chord;
     sq_pat_t *p;
@@ -1653,15 +1710,23 @@ static void sq_from_loop(void)
     p->scale = cs.chord.scale;
     if (d->algo < CF_NALGS)
         g.algo = d->algo;
+    /* A legacy loop predates Side HOLD. Its seven buttons were on the
+     * left and the remaining piano, including the last black key, was playable. */
+    if (!cfc_is_top(g.algo)) g.top[CF_NUPPER-1].add = CF_OFF_ADD;
     cf_chord_init(&c, &g);
     for (i = 0; i < d->nev; i++) {
         const cfl_ev_t *e = &d->ev[i];
         int down = (e->f & CFL_DOWN) != 0u, role = cf_key_role(g.algo, e->key, &idx);
+        int key = e->key;
+        if (!cfc_is_top(g.algo) && role == CF_ROLE_BUTTON && idx == CF_SIDE_HOLD) {
+            key += CF_KEY_EXT + 53;
+            role = CF_ROLE_ROOT;
+        }
         uint32_t t = e->t / 4u;                  /* (96 ticks a beat -> 24) */
         c.keep = cs.retrig == CF_RT_WAIT && (role != CF_ROLE_BUTTON || e->t - root_t >= gather);
         if (role == CF_ROLE_ROOT && down)
             root_t = e->t;
-        if (!cf_chord_key(&c, e->key, down))
+        if (!cf_chord_key(&c, key, down))
             continue;
         if (open)                                /* (the chord before ends here) */
             sq_loop_put(p, &v, t0, t);
@@ -1694,12 +1759,13 @@ static void sq_from_loop(void)
     if (!p->nev)                                 /* (no chord in it: no pattern) */
         p->bars = 0;
     sq_dirty = 1;
-    sq_save_write();                             /* (in flash before the loop goes: a power-off between loses nothing) */
+    /* Last use of d is above: sq_save_write now owns the union as chunk.
+     * Persist the pattern before clearing the old loop, including on retry. */
+    sq_save_write();
     if (sq_dirty)                                /* (a flash error: the loop stays for the next power-on) */
         return;
-    for (i = 0; i < 16u; i++)
-        ((uint8_t *)d)[i] = 0;
-    (void)st_save(OBJ_CFLOOP, d, 16u);           /* (as SAVE > Loop > Delete did) */
+    memset(sq_save_view.chunk, 0, 16u);
+    (void)st_save(OBJ_CFLOOP, sq_save_view.chunk, 16u); /* (as SAVE > Loop > Delete did) */
     if (p->bars) {
         sqk.last = (uint8_t)f;
         str_cpy(m, "Your saved loop is now\nPattern X in the SEQUENCER", sizeof m);

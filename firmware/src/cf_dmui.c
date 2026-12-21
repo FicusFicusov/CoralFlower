@@ -109,13 +109,21 @@ static void dm_load(void)
     if (r.magic != DM_MAGIC)                     /* (rc3's: rc4's written once, when it is quiet) */
         dm_saved = 0;
 }
-/* every frame: a change written half a second after it, as what changed (no erase) while anything sounds; the log
- * tidied in a quiet moment (cf_settings.c cfps_poll) */
+static uint8_t dm_background_tidy;
+static void dm_background_done(int rc)
+{
+    if (rc < 0) dm_retry_ms = fm1_ms + 1000u;
+    else {
+        if (!dm_background_tidy) dm_saved = ((const dm_rec_t *)st_async.data)->check;
+        dm_tidy = dm_background_tidy && rc == 1; /* roll completion may still leave the old copy to erase */
+    }
+}
+/* Every frame: one immutable job, retried if another saver owns the writer. */
 static void dm_poll_store(uint32_t now)
 {
     uint32_t h;
     int rc, quiet;
-    if (!dm_store || cfs_restore_lock || dm_restore_lock || !cu.booted)
+    if (!dm_store || cfs_restore_lock || dm_restore_lock || !cu.booted || st_async_busy())
         return;
     if (dm_retry_ms && (int32_t)(now - dm_retry_ms) < 0)
         return;
@@ -128,10 +136,10 @@ static void dm_poll_store(uint32_t now)
     quiet = now - cfs_sound_ms >= CF_SET_SILENT_MS && now - dm_changed_ms >= CF_SET_QUIET_MS;
     if (h == dm_saved) {
         if (!dm_tidy && quiet) {
-            rc = st_tidy(OBJ_CFLOOP);
-            dm_tidy = rc == 0;
-            if (rc < 0)
-                dm_retry_ms = now + 1000u;
+            rc = st_async_tidy(OBJ_CFLOOP, dm_background_done);
+            dm_tidy = rc == 1;
+            if (!rc) dm_background_tidy = 1;
+            if (rc < 0) dm_retry_ms = now + 1000u;
         }
         return;
     }
@@ -140,17 +148,15 @@ static void dm_poll_store(uint32_t now)
     if (!quiet && felucca_dbg.last_us * 20u > HALF_FRAMES * 1000000u / FS * 17u)
         return;
     dmr.check = h;
-    rc = st_put(OBJ_CFLOOP, &dmr, sizeof dmr, quiet ? 0u : ST_NOERASE);
-    if (rc == 0) {
-        dm_saved = h;
-        dm_tidy = 0;
-    } else {
-        dm_retry_ms = now + 1000u;
-    }
+    rc = st_async_put(OBJ_CFLOOP, &dmr, sizeof dmr, quiet ? 0u : CFS_PLAY_HOW, dm_background_done);
+    if (!rc) dm_background_tidy = 0;
+    else dm_retry_ms = now + 1000u;
 }
 static void dm_flush(void)                       /* a backup's LIST: what is not written yet, now */
 {
-    uint32_t h = dm_check();
+    uint32_t h;
+    st_async_drain();
+    h = dm_check();
     dmr.check = h;
     if (dm_store && !dm_restore_lock && h != dm_saved && st_put(OBJ_CFLOOP, &dmr, sizeof dmr, 0u) == 0) {
         dm_saved = h;

@@ -15,7 +15,7 @@ static int cfc_upper_index(int key)
 }
 static int cfc_lower_index(int key) { return key - cfc_upper_index(key); }
 
-int cf_key_role(int algo, int key, int *index)
+static int cfc_role(int algo, int key, int *index, int hold)
 {
     int up, idx;
     if (key < 0 || key >= CF_NKEYS)
@@ -27,6 +27,13 @@ int cf_key_role(int algo, int key, int *index)
             *index = idx;
         return up ? CF_ROLE_BUTTON : CF_ROLE_ROOT;
     }
+    if (up && idx == hold) {
+        if (index) *index = CF_SIDE_HOLD;
+        return CF_ROLE_BUTTON;
+    }
+    /* A customized early Top layout may put HOLD on a Side chord.
+     * Keep that form accessible on the otherwise freed last upper key. */
+    if (up && idx == CF_NUPPER - 1 && hold < 3) idx = hold;
     if (up && idx < 3) {
         if (index)
             *index = idx;
@@ -44,6 +51,21 @@ int cf_key_role(int algo, int key, int *index)
 
 static int cfc_is_lock(int algo) { return algo == CF_ALG_TOP_LOCK || algo == CF_ALG_SIDE_LOCK; }
 static int cfc_is_top(int algo) { return algo == CF_ALG_TOP || algo == CF_ALG_TOP_LOCK; }
+int cf_key_role(int algo, int key, int *index)
+{
+    return cfc_role(algo, key, index, CF_NUPPER - 1);
+}
+
+int cf_key_role_cfg(const cf_chord_cfg_t *cfg, int key, int *index)
+{
+    int hold = CF_NUPPER - 1;
+    if (!cfc_is_top(cfg->algo) && cfg->top[hold].add != CF_OFF_ADD) {
+        for (int i = 0; i < CF_TOP_NBTN; ++i)
+            if (cfg->top[i].add == CF_OFF_ADD) { hold = i; break; }
+    }
+    return cfc_role(cfg->algo, key, index, hold);
+}
+
 static int cfc_clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
 int cf_key_root_note(const cf_chord_cfg_t *cfg, int key)
@@ -56,7 +78,7 @@ int cf_key_root_note(const cf_chord_cfg_t *cfg, int key)
             n = cf_snap(cfg->scale, cfg->tonic, n, !IS_UPPER_PC[n % 12]);
         return cfc_clampi(n + 12 * (cfg->octave + CF_OCT_BASE), 0, 127);
     }
-    if (cf_key_role(cfg->algo, key, &idx) != CF_ROLE_ROOT)
+    if (cf_key_role_cfg(cfg, key, &idx) != CF_ROLE_ROOT)
         return -1;
     if (cfc_is_top(cfg->algo)) {
         /* the lower keys: the tonic on the fifth key, one semitone (Quantize Off) or one scale step a key */
@@ -81,6 +103,7 @@ const cf_form_t *cf_button_form(const cf_chord_cfg_t *cfg, int btn)
 {
     if (cfc_is_top(cfg->algo))
         return &cfg->top[btn >= 0 && btn < CF_TOP_NBTN ? btn : 0];
+    if (btn == CF_SIDE_HOLD) return &OFF_FORM;
     return &cfg->side[btn >= 0 && btn < CF_SIDE_NBTN ? btn : 0];
 }
 
@@ -88,7 +111,8 @@ const cf_form_t *cf_button_form(const cf_chord_cfg_t *cfg, int btn)
  * wherever it is (the default puts it on the last upper key; a settings record from before keeps it on the first) */
 int cf_is_off(const cf_chord_cfg_t *cfg, int btn)
 {
-    return cfc_is_top(cfg->algo) && btn >= 0 && btn < CF_TOP_NBTN && cfg->top[btn].add == CF_OFF_ADD;
+    if (!cfc_is_top(cfg->algo)) return btn == CF_SIDE_HOLD;
+    return btn >= 0 && btn < CF_TOP_NBTN && cfg->top[btn].add == CF_OFF_ADD;
 }
 
 static uint16_t cfc_off_mask(const cf_chord_cfg_t *cfg)
@@ -363,11 +387,17 @@ static int cfc_resolve(cf_chord_t *c)
 
 void cf_chord_config(cf_chord_t *c, const cf_chord_cfg_t *cfg)
 {
+    /* An explicit register change moves the reference for automatic
+     * inversions too. Otherwise the nearest voicing can undo OCT+. */
+    int shift = 12 * (cfg->octave - c->cfg.octave);
+    if (shift)
+        for (int i = 0; i < c->prev_n; i++)
+            c->prev[i] = (uint8_t)cfc_clampi(c->prev[i] + shift, 0, 127);
     if (cfg->algo != c->cfg.algo) {
         c->held = c->gesture = c->locked = 0;
         c->toggle = 0;
         c->nroots = 0;
-        c->hold = 0;                              /* (Side has no HOLD key: nothing held over) */
+        c->hold = 0;                              /* keys change roles, do not carry their notes over */
     }
     c->cfg = *cfg;
     cfc_resolve(c);
@@ -447,7 +477,7 @@ static void cfc_root(cf_chord_t *c, int key, int down)
 
 int cf_chord_key(cf_chord_t *c, int key, int down)
 {
-    int idx, role = cf_key_role(c->cfg.algo, key, &idx);
+    int idx, role = cf_key_role_cfg(&c->cfg, key, &idx);
     if (key >= CF_KEY_EXT && key < CF_KEY_EXT + 128) {
         cfc_root(c, key, down);                   /* (a root from outside: NOTES IN Roots) */
         return cfc_resolve(c);

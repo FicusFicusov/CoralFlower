@@ -24,6 +24,7 @@
 #define FELUCCA_QUAD 0
 #define CF_LOOP_STORE 1
 #define ST_LOG_OBJ (OBJ_PROJECT0 + 3u)
+#define ST_ASYNC 1
 
 /* ------------------------------------------------------------------ the NOR --- */
 #define NOR_SIZE 0x100000u
@@ -93,6 +94,8 @@ void old_boot(uint32_t obj);
 #endif
 
 static int fails, checks;
+static int async_result;
+static void async_done(int rc) { async_result = rc; }
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
                            printf(__VA_ARGS__); printf("\n"); } } while (0)
 
@@ -123,6 +126,7 @@ static void boot(void)                           /* power-on: what RAM knew is g
     int o;
     uint32_t k;
     memset(st_blank, 0, sizeof st_blank);
+    memset(&st_async, 0, sizeof st_async);
     for (o = 0; o < NOBJ; o++) {
         st_check_blank(OBJ[o]);
         for (k = 0; k < 3u && st_tidy(OBJ[o]) > 0; k++)
@@ -176,9 +180,14 @@ static int run(const step_t *s)
     case K_BOOT:
         boot();
         return 0;
-    default:
-        return st_put(OBJ[s->o], s->rec, LEN[s->o],
-                      s->kind == K_QUIET ? 0u : s->kind == K_WHOLE ? ST_WHOLE : ST_NOERASE);
+    default: {
+        uint32_t how = s->kind == K_QUIET ? 0u : s->kind == K_WHOLE ? ST_WHOLE : ST_NOERASE;
+        if (!(now_step & 1u)) return st_put(OBJ[s->o], s->rec, LEN[s->o], how);
+        async_result = -99;
+        if (st_async_put(OBJ[s->o], s->rec, LEN[s->o], how, async_done)) return -9;
+        while (st_async_busy()) st_async_poll();
+        return async_result == -1 && (how & ST_NOERASE) ? 1 : async_result;
+    }
     }
 }
 static int saves(const step_t *s) { return s->kind <= K_RANDOM || s->kind == K_QUIET || s->kind == K_WHOLE; }
@@ -210,6 +219,7 @@ static void snap_put(const snap_t *p)
     memcpy(model, p->model, sizeof model);
     memcpy(has, p->has, sizeof has);
     memcpy(refused, p->refused, sizeof refused);
+    memset(&st_async, 0, sizeof st_async);
 }
 
 static long n_deltas, n_full, n_cuts, n_cut2, n_refused, n_old;
@@ -316,12 +326,61 @@ static void legacy_pattern_sounds(void)
     printf("legacy pattern sounds: odd entry, delta and %ld migration power cuts checked\n", ops);
 }
 
+/* Each background payload type retains its previous A/B copy across every
+ * torn program/erase, including the 3840-byte borrowed pattern snapshot. */
+static void async_power_cuts(void)
+{
+    static const uint32_t objects[] = {OBJ_CFSEQ0, OBJ_CFLOOP, ST_LOG_OBJ, OBJ_CFPSND, OBJ_CFEDIT0};
+    static const uint32_t lengths[] = {3840u, 148u, 200u, 252u, 480u};
+    static uint8_t before[3840], after[3840], readback[3840], image[8192];
+    st_loop_log = 1;
+    for (unsigned kind = 0; kind < sizeof objects / sizeof objects[0]; kind++) {
+        uint32_t obj = objects[kind], len = lengths[kind], base = st_sector(obj, 0);
+        memset(nor, 255, sizeof nor); memset(st_blank, 0, sizeof st_blank);
+        memset(before, 0x32, len); memset(after, 0x64, len);
+        nor_cut_at = 0;
+        CHECK(st_save(obj, before, len) == 0, "background kind %u old copy seeded", kind);
+        memset(nor + st_sector(obj, 1), 0x55, ST_SECTOR); /* exercise erase too */
+        memcpy(image, nor + base, sizeof image);
+        nor_ops = 0; nor_cut_at = 0x7fffffff; async_result = -99;
+        int rc = kind ? st_async_put(obj, after, len, ST_ROLL, async_done) :
+                        st_async_put_ref(obj, after, len, ST_ROLL, async_done);
+        CHECK(rc == 0, "background kind %u queued", kind);
+        while (st_async_busy()) st_async_poll();
+        long ops = nor_ops;
+        nor_cut_at = 0;
+        CHECK(async_result == 0 && st_load(obj, readback, sizeof readback) == (int)len &&
+              !memcmp(readback, after, len), "background kind %u committed exact payload", kind);
+        for (long cut = 1; cut <= ops; cut++) {
+            memcpy(nor + base, image, sizeof image); memset(st_blank, 0, sizeof st_blank);
+            memset(&st_async, 0, sizeof st_async); nor_ops = 0; nor_cut_at = cut;
+            if (!setjmp(nor_jb)) {
+                if (kind) st_async_put(obj, after, len, ST_ROLL, async_done);
+                else st_async_put_ref(obj, after, len, ST_ROLL, async_done);
+                while (st_async_busy()) st_async_poll();
+                CHECK(0, "background kind %u cut %ld not reached", kind, cut);
+            }
+            nor_cut_at = 0; memset(&st_async, 0, sizeof st_async); memset(st_blank, 0, sizeof st_blank);
+            st_hdr_t old;
+            CHECK(st_head(obj, 0, 0, &old) == 0 && st_body(obj, 0, 0, &old) == 0 &&
+                  old.len == len && !memcmp(st_buf, before, len),
+                  "background kind %u cut %ld preserves previous copy", kind, cut);
+            int n = st_load(obj, readback, sizeof readback);
+            CHECK(n == (int)len && (!memcmp(readback, before, len) || !memcmp(readback, after, len)),
+                  "background kind %u cut %ld reboots intact", kind, cut);
+        }
+        printf("background kind=%u bytes=%u power_cuts=%ld old_copy=readable\n", kind, len, ops);
+    }
+    nor_ops = nor_cut_at = 0;
+}
+
 int main(int argc, char **argv)
 {
     static snap_t before, after;
     static step_t s;
     long nsteps = argc > 1 ? atol(argv[1]) : 1500, i, k, ops;
     uint32_t seed = argc > 2 ? (uint32_t)atol(argv[2]) : 12345u;
+    async_power_cuts();
     legacy_pattern_sounds();
     memset(nor, 0xFF, sizeof nor);
     rng = seed;

@@ -18,8 +18,9 @@
 #define CF_NKEYS 27
 #define CF_NUPPER 11
 #define CF_NLOWER 16
-#define CF_TOP_NBTN 11          /* algorithm Top: every upper key; button 0 is Off */
-#define CF_SIDE_NBTN 7          /* algorithm Side: upper keys 0-2, lower keys 0-3 */
+#define CF_TOP_NBTN 11          /* algorithm Top: every upper key, including HOLD */
+#define CF_SIDE_NBTN 7          /* Side: seven editable forms, no extra slot in the settings */
+#define CF_SIDE_HOLD CF_SIDE_NBTN  /* virtual button, follows the Top HOLD key */
 #define CF_MAX_NOTES 12
 #define CF_MAX_ROOTS 16
 #define CF_KEY_EXT 32           /* a root from outside (0.5, NOTES IN Roots): key CF_KEY_EXT + its MIDI note, a root at
@@ -95,6 +96,7 @@ void cf_chord_reset(cf_chord_t *c);
 
 /* what a key is in an algorithm: CF_ROLE_*; *index = the button index, or the root's position */
 int cf_key_role(int algo, int key, int *index);
+int cf_key_role_cfg(const cf_chord_cfg_t *cfg, int key, int *index);
 int cf_key_is_upper(int key);
 /* the root note key plays under cfg (whatever the buttons), -1 when it is a button */
 int cf_key_root_note(const cf_chord_cfg_t *cfg, int key);

@@ -143,6 +143,41 @@ EDIT mode). SELECT = page.
 Look at the existing mechanics or invent something more logical and better from scratch. Consistent with the
 rest of the interface and, above all, convenient.
 
+### Background storage (8.1)
+
+Pattern chunks, rhythm-machine state, settings, pattern sounds and sound edits
+share one background job. Busy savers retry; each job owns an immutable snapshot.
+Only verified completion updates its saved hash, so edits during a save remain
+dirty. Patterns borrow the existing chunk buffer in the pool. Preparing a job,
+writing and readback advance in bounded main-loop steps; A/B copies, delta logs,
+object IDs and on-flash formats are unchanged. A power cut before a job commits
+leaves its previous record readable. A whole song spans several independently
+committed chunks, as before; this is not a transaction across all chunks.
+
+Puya P25Q80H and UCUN UC25HQ80 start with cooperative suspend/resume enabled.
+One program command stays within a page and carries at most 32 bytes. The host
+NOR model at 4 µs per SPI byte gives 401 µs for that first slice; 48 bytes needs
+465 µs and 256 bytes needs 1297 µs, exceeding the 450 µs interrupt budget.
+Consequently whole-page programming is not enabled. Suspended erases can run
+during playback; reads outside the active page/sector do not drain the command.
+
+Each cooperative command is checked by readback. A failed or mismatching command
+is drained, immediately redone with the blocking writer and verified. Three
+consecutive failures switch UCUN to blocking until power-on; a successful
+cooperative command resets the streak. In blocking mode, background erases wait
+for silence, including jobs queued before the switch. Exceptional blocking
+recovery can interrupt audio. Puya keeps cooperative mode and exposes its fault
+in diagnostics even after successful recovery; an unverified recovery fails the
+save. Explicit backup LIST flush, restore commit, user SAVE and boot operations
+remain synchronous. Legacy REC-loop migration commits its patterns before
+removing the old loop, synchronously at boot.
+
+`AUDIO STATS` appends `main_loop_max_ms`, the longest completed main-loop
+iteration, including drawing and idle, since its previous read. `FLASH AUDIO`
+appends consecutive failures, blocking redo count and blocking-mode state.
+Host timing is a model; acceptance on FM-1 uses these device counters and an
+uninterrupted USB recording, including screen and controls during saving.
+
 ## 9. ARP — arpeggiator
 
 Copy the stock FM-1 arpeggiator (pages via SELECT, K1–K4 per page). Improve where it helps.

@@ -40,10 +40,9 @@ static const char *const SQ_LOW3[3] = {".b.", "bcb", ".b."};   /* (a low daisy: 
 /* the blooms' colours go round the circle of fifths, as the plant's (flora.c fl_build) */
 static sq_ink_t sq_root_ink(uint32_t pc)
 {
-    static const uint8_t R[6] = {FL_R_FIRE, FL_R_PEACH, FL_R_ROSE, FL_R_ORCHID, FL_R_SEA, FL_R_SAND};
     sq_ink_t k;
-    k.ramp = R[(pc % 12u) * 7u % 12u % 6u];
-    k.eye = k.ramp == FL_R_FIRE ? FL_R_COPPER : FL_R_FIRE;
+    k.ramp = fl_plant_ramp(pc);
+    k.eye = fl_eye_ramp(k.ramp);
     return k;
 }
 static sq_ink_t sq_lane_ink(uint32_t l)

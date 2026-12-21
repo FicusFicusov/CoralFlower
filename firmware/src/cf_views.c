@@ -90,13 +90,13 @@ static void draw_chevron(int x, int y, int right, uint8_t c)   /* 5 x 7, its str
         fb_rect(x + (right ? 3 - d : d), y + r, 2, 1, c);
     }
 }
-/* the pager on the line under the title; name: the page's name after it (0: the title is the page). wrap: SELECT goes
- * round (else the arrow at an end is dark) */
-static void draw_pager(int cur, int n, int wrap, const char *name)
+/* SELECT page marks, shared by section heads and the centred guide.
+ * Independent ends: turning right on the last guide page finishes it. */
+static int draw_page_marks(int x, int y, int cur, int n, int back, int next)
 {
-    int i, x = 8, y = HEAD_LINE + 3, lit = cu.now - cv_turn_ms < 220u && cv_turn_ms;
-    uint8_t cl = !wrap && cur == 0 ? FL_BG3 : lit && cv_turn_dir < 0 ? C_ACC(0) : FL_INK2;
-    uint8_t cr = !wrap && cur == n - 1 ? FL_BG3 : lit && cv_turn_dir > 0 ? C_ACC(0) : FL_INK2;
+    int i, lit = cu.now - cv_turn_ms < 220u && cv_turn_ms;
+    uint8_t cl = !back ? FL_BG3 : lit && cv_turn_dir < 0 ? C_ACC(0) : FL_INK2;
+    uint8_t cr = !next ? FL_BG3 : lit && cv_turn_dir > 0 ? C_ACC(0) : FL_INK2;
     draw_chevron(x, y - 1, 0, cl);
     x += 8;
     for (i = 0; i < n; i++) {
@@ -105,7 +105,12 @@ static void draw_pager(int cur, int n, int wrap, const char *name)
         x += w + 3;
     }
     draw_chevron(x + 2, y - 1, 1, cr);
-    x += 12;
+    return x + 12;
+}
+/* The pager on the line under the title, optionally followed by a page name. */
+static void draw_pager(int cur, int n, int wrap, const char *name)
+{
+    int x = draw_page_marks(8, HEAD_LINE + 3, cur, n, wrap || cur > 0, wrap || cur < n - 1);
     if (name && name[0]) {
         char b[24];
         fb_signs(name, b, sizeof b);
@@ -263,6 +268,35 @@ static void cv_link_peer(int x, int y, int keyboard, uint8_t ink, int lit)
     }
 }
 
+/* Searching: an empty dashed slot as tall as the BLE laptop opposite, and a
+ * thick-rimmed magnifier sweeping slowly left and right across it, centred under the label. */
+static void cv_link_search(int x, int y)
+{
+    static const int8_t sweep[16] = {0, 3, 5, 6, 7, 6, 5, 3, 0, -3, -5, -6, -7, -6, -5, -3};
+    static const uint8_t ro[9] = {8, 8, 8, 7, 7, 6, 5, 4, 2}, ri[6] = {5, 5, 4, 4, 3, 1};
+    int dx = sweep[cu.now / 125u % 16u];
+    int cx = x + 22 + dx, cy = y + 12 - (dx > 5 || dx < -5), i;
+
+    for (i = 3; i < 46; i += 5) {
+        fb_hline(x + i, y, 3, FL_INK3);
+        fb_hline(x + i, y + 28, 3, FL_INK3);
+    }
+    for (i = 3; i < 24; i += 5) {
+        fb_vline(x, y + i, 3, FL_INK3);
+        fb_vline(x + 48, y + i, 3, FL_INK3);
+    }
+    for (i = 0; i < 9; i++) {
+        fb_hline(cx - ro[i], cy - i, 2 * ro[i] + 1, FL_INK2);
+        fb_hline(cx - ro[i], cy + i, 2 * ro[i] + 1, FL_INK2);
+    }
+    for (i = 0; i < 6; i++) {
+        fb_hline(cx - ri[i], cy - i, 2 * ri[i] + 1, cf_panel(2));
+        fb_hline(cx - ri[i], cy + i, 2 * ri[i] + 1, cf_panel(2));
+    }
+    fb_line(cx - 3, cy - 1, cx - 1, cy - 3, C_ACC(0));
+    for (i = 0; i < 3; i++) fb_line(cx + 6 + (i == 1), cy + 6 + (i == 2), cx + 11 + (i == 1), cy + 11 + (i == 2), C_ACC(1));
+}
+
 /* Phone/PC takes precedence over ACTION: SAVE always frees this connection. */
 static int cv_bt_peer_lines(char line[40], const char **hint)
 {
@@ -291,6 +325,9 @@ static int cv_bt_peer_lines(char line[40], const char **hint)
 static void view_usb(int x0)
 {
     int y = VIEW_Y, host = cf_usb_host_wanted() != 0u, usb = cf_usb_host_connected() != 0u;
+    uint32_t usb_mode = cf_usb_host_mode();
+    int searching = usb_mode != CF_USB_COMPUTER && !usb;
+    int usb_in = host && (usb_mode != CF_USB_AUTO || usb);
     uint32_t mode = cf_ble_mode(), events[3] = {cf_usb_host_events(), cf_ble_events_in(), cf_ble_events_out()};
     int bt = cf_ble_ready() || cf_ble_peer_connected(), age[3], i;
     char line[40], status[40];
@@ -300,9 +337,12 @@ static void view_usb(int x0)
         if (events[i] != cv_link_seen[i]) { cv_link_seen[i] = events[i]; cv_link_ms[i] = cu.now; }
         age[i] = cv_link_ms[i] ? (int)(cu.now - cv_link_ms[i]) : 600;
     }
-    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, host ? "OTG IN" : "USB", FL_INK2, 1);
+    fb_text_c(&CF_FONT_MICRO, x0 + 26, y, usb_in ? "USB IN" : "USB", FL_INK2, 1);
     fb_text_c(&CF_FONT_MICRO, x0 + 191, y, "BLE MIDI", mode ? C_SEC(1) : FL_INK3, 1);
-    cv_link_peer(x0 + 2, y + 17, host, usb ? C_ACC(1) : FL_INK3, usb && age[0] < 400);
+    if (searching)
+        cv_link_search(x0 + 2, y + 17);
+    else
+        cv_link_peer(x0 + 2, y + 17, host, usb ? C_ACC(1) : FL_INK3, usb && age[0] < 400);
     cv_link_peer(x0 + 166, y + 17, mode == 2u, bt ? C_SEC(1) : FL_INK3,
                  bt && (age[1] < 400 || age[2] < 400));
     /* USB cable: a visible gap until attached; arrow into FM-1 in OTG mode. */
@@ -343,6 +383,9 @@ static void view_usb(int x0)
     }
     cf_ble_status(status, sizeof status);
     uint32_t passkey = cf_ble_passkey();
+    int bt_busy = cf_bt_status_is(status, "Connecting") || cf_bt_status_is(status, "Pairing / MIDI setup") ||
+                  cf_bt_status_is(status, "Disconnecting");
+    const char *usb_alert = cf_usb_host_alert();
     if (cv_bt_peer_lines(line, &hint)) {
         /* The name/countdown and its SAVE hint override the action chooser. */
     } else if (cf_bt_action == CFBT_FORGET) {
@@ -356,9 +399,12 @@ static void view_usb(int x0)
         for (i = 0; i < 6; i++) { line[10 - i] = (char)('0' + passkey % 10u); passkey /= 10u; }
         line[11] = 0;
         hint = "enter code on your device";
+    } else if (usb_alert && (!mode || (mode == CF_BLE_VISIBLE && cf_ble_running() && !bt && !bt_busy))) {
+        kfmt(line, sizeof line, usb_alert);
+        hint = "check power and USB cable";
     } else if (!mode) {
         kfmt(line, sizeof line, cf_usb_host_status());
-        hint = host ? "keyboard needs its own power" : "turn [KNOB2] to choose a mode";
+        hint = searching ? "keyboard needs its own power" : "turn [KNOB2] to choose a mode";
     } else if (!cf_ble_running()) {
         if (cf_bt_status_starts(status, "Waiting to save")) {
             kfmt(line, sizeof line, "stop play and release keys"); hint = "then power FM-1 off and on";
@@ -367,8 +413,7 @@ static void view_usb(int x0)
         } else {
             kfmt(line, sizeof line, status); hint = "turn [KNOB2] to choose a mode";
         }
-    } else if (cf_bt_status_is(status, "Connecting") || cf_bt_status_is(status, "Pairing / MIDI setup") ||
-               cf_bt_status_is(status, "Disconnecting")) {
+    } else if (bt_busy) {
         kfmt(line, sizeof line, status); hint = "please wait";
     } else if (bt) {
         kfmt(line, sizeof line, "connected: MIDI in + out"); hint = "turn [KNOB4] to Unlink";
@@ -1353,7 +1398,7 @@ static uint8_t cv_sel_mark(int n)
 static void view_sel(int x0)
 {
     const cf_form_t *f = sel_form();
-    int off = cf_is_off(&cs.chord, cu.sel_btn), tonic = cs.chord.quantize != CF_Q_OFF ? cs.chord.tonic : 0;
+    int off = cf_is_off(&cs.chord, cu.sel_btn), tonic = ui_quantize() != CF_Q_OFF ? cs.chord.tonic : 0;
     int base = 60 + tonic, lo = 48, wk = 10, xk = x0 + 108 - 21 * wk / 2, i, n, ky = VIEW_Y + 14, bass_pc, stag;
     uint32_t mask = off ? 1u : cf_form_mask(f);
     uint8_t note[12];
@@ -1386,7 +1431,7 @@ static void draw_sel_pointer(void)
 {
     int k, idx, x, y, w, h, bob = (int)((cu.now / 250u) & 1u);
     for (k = 0; k < CF_NKEYS; k++)
-        if (cf_key_role(cs.chord.algo, k, &idx) == CF_ROLE_BUTTON && idx == (int)cu.sel_btn) {
+        if (cf_key_role_cfg(&cs.chord, k, &idx) == CF_ROLE_BUTTON && idx == (int)cu.sel_btn) {
             key_box(k, &x, &y, &w, &h);
             for (idx = 0; idx < 4; idx++)
                 fb_hline(x + w / 2 - 3 + idx, y - 6 + idx + bob, 7 - 2 * idx, C_ACC(0));
@@ -1414,9 +1459,16 @@ static int cv_arp_k(int mode, int len, int i)   /* the arpeggiator's walk (cf_ar
     default: return i % len;
     }
 }
+#include "cf_bio_views.c"
 static void view_arp(int x0)
 {
-    const int mode = cs.arp.mode % CF_ARP_NMODES, run = cf_sn.arp_on && cf_sn.arp_n;
+    if (bio_arp()) {
+        bio_horizon(x0,VIEW_Y);
+        bio_branch(x0,VIEW_Y,ui_arp_style(),cf_sn.arp_on && cf_sn.arp_n);
+        bio_tip(x0,bio.edit ? "press [ARP] to go back" : "press [ARP] for settings");
+        return;
+    }
+    const int mode = ui_arp_mode() % CF_ARP_NMODES, run = cf_sn.arp_on && cf_sn.arp_n;
     int n, i, oc = cs.arp.oct >= 1 && cs.arp.oct <= 4 ? cs.arp.oct : 1, len, lo = 127, hi = 0, sw = 12;
     int xa = x0 + 12, yt = VIEW_Y + 2, h = 40, cur = run ? (int)((cf_sn.arp_idx + 15u) % 16u) : -1;
     uint8_t note[CF_MAX_NOTES], seq[16];
@@ -1429,7 +1481,7 @@ static void view_arp(int x0)
         for (i = 0; i < n; i++)
             note[i] = cf_sn.arp_note_list[i];
     } else {                                     /* (nothing held: the key's triad, to show the pattern) */
-        int t = 60 + (cs.chord.quantize != CF_Q_OFF ? cs.chord.tonic : 0);
+        int t = 60 + (ui_quantize() != CF_Q_OFF ? cs.chord.tonic : 0);
         n = 3;
         note[0] = (uint8_t)t;
         note[1] = (uint8_t)(t + 4);
@@ -1484,7 +1536,7 @@ static void view_arp(int x0)
         fb_rbox(x0 + 164, VIEW_Y + 50, 44, 11, 2, C_ACC(1));
         fb_text_c(&CF_FONT_UI, x0 + 186, VIEW_Y + 49, "LATCH", FL_BG, 1);
     }
-    draw_chip_text(x0 + 6, VIEW_Y + 62, !cu.arp_on ?
+    draw_chip_text(x0 + 6, VIEW_Y + 62, !ui_arp_on() ?
                  (cu.page[SCR_ARP] ? "off: turn [SELECT] to Pattern" : "off: turn [KNOB1] to play it") : cu.page[SCR_ARP] ?
                  (cs.arp.latch ? "plays on when you let go" : "stops when you let go") : run ? WHAT[mode] :
                  "hold a chord to play it", FL_INK3);

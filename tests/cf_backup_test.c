@@ -202,6 +202,22 @@ int main(void)
     t_begin(2); t_b(0); t_b(0);
     CHECK(!t_send(&n), "an editor command (2) gets no reply");
 
+    /* Appended AUDIO STATS field measures completed iterations, including
+     * unsigned timer wrap, and resets only its reporting window. */
+    fm1_ms = 100;
+    cf_main_loop_elapsed(85);
+    cf_main_loop_elapsed(80);
+    cf_main_loop_elapsed(98);
+    t_begin(85); a = t_send(&n);
+    CHECK(a && n == 267 && a[0] == 1 && a[1] == 53 && r32(a + 2 + 52 * 5) == 20,
+          "AUDIO STATS appends longest main-loop iteration in ms");
+    t_begin(85); a = t_send(&n);
+    CHECK(a && r32(a + 2 + 52 * 5) == 0, "AUDIO STATS resets main-loop window after read");
+    fm1_ms = 3;
+    cf_main_loop_elapsed(UINT32_MAX - 7u);
+    t_begin(85); a = t_send(&n);
+    CHECK(a && r32(a + 2 + 52 * 5) == 11, "main-loop measurement survives timer wrap");
+
     /* ---- GET before LIST: rc 5 ---- */
     t_begin(66); t_b(6); t_u32(0); t_b(16); t_b(0);
     a = t_send(&n);

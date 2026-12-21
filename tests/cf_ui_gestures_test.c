@@ -407,6 +407,42 @@ static void check_ten_patterns(void)
           "song containing I/J survives Autosave and reload");
 }
 
+/* Buttons, encoder and note keys keep editing while the previous snapshot is
+ * being saved. NOR timing/audio continuity are covered by cf_settings_async_test. */
+static void check_background_gesture(void)
+{
+    tap_button(EMU_B_SEQ); tap_button(EMU_B_SEQ); tap_button(EMU_B_EDIT);
+    tap_key(7);
+    CHECK(sq_st.pat[0].nev == 1, "first real note gesture creates the baseline pattern");
+    st_async_drain(); sq_save_write();
+    CHECK(!sq_dirty, "explicit baseline flush completed");
+    web_step(1000);                              /* consume emulator stalls from the explicit baseline flush */
+    for (unsigned k = 0; k < SQ_NCHUNK; k++) st_check_blank(sq_chunk_obj(k));
+    turn_knob(EMU_E_SELECT, 1); tap_key(9);
+    CHECK(sq_st.pat[0].nev == 2, "second note gesture makes an autosave pending");
+    st_async_drain();
+    sq_changed_ms = cu.now - CF_SET_QUIET_MS;       /* expire only the autosave debounce */
+    unsigned commands = flash_erases + flash_programs;
+    sq_save_poll();
+    CHECK(st_async_busy() && st_async.source == sq_save_view.chunk,
+          "pattern owns an immutable queued background job");
+    CHECK(commands == flash_erases + flash_programs, "queueing itself performs no flash program or erase");
+    uint32_t snapshot = cfs_fnv(st_async.source, st_async.len);
+    web_enc(EMU_E_SELECT, 1); web_step(15);
+    web_keys(1u << 11); web_step(35);
+    CHECK(st_async_busy(), "third gesture is handled before the background job completes");
+    CHECK(sq_st.pat[0].nev == 3 && squ.step == 2,
+          "encoder and note key edit the live pattern while its old snapshot saves");
+    CHECK(snapshot == cfs_fnv(st_async.source, st_async.len), "live gesture never alters the queued snapshot");
+    CHECK(sq_dirty, "edit during save remains dirty");
+    web_keys(0); web_step(20);
+    sq_pat_t expected = sq_st.pat[0];
+    web_step(8000);
+    CHECK(!sq_dirty, "later autosave persists the gesture without a backup flush");
+    sq_load();
+    CHECK(!memcmp(&expected, &sq_st.pat[0], sizeof expected), "all three gestures survive a reload");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -419,6 +455,7 @@ int main(int argc, char **argv)
     web_step(1900);
     if (migration) check_migration();
     else if (str_eq(argv[1], "ten-patterns")) check_ten_patterns();
+    else if (str_eq(argv[1], "background-save")) check_background_gesture();
     else if (str_eq(argv[1], "copy-other")) check_rhythm_copy(0, -1);
     else if (str_eq(argv[1], "copy-same")) check_rhythm_copy(1, -1);
     else if (str_eq(argv[1], "copy-empty")) check_rhythm_copy(2, -1);

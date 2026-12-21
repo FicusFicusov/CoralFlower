@@ -122,7 +122,8 @@ FLS_INLINE int fls_step(fls_job_t *j)
 FLS_INLINE int fls_read_bytes(uint32_t off, uint8_t *dst, uint32_t n)
 {
     if (!fls_read_range(off, n) || n > 32u) return -1;
-    if (fls_status() & (FLS_SUS_MASK | 3u)) { fls_drain(); return -9; }
+    /* storage_hw excludes the suspended page/sector before this read. */
+    if (fls_status() & 3u) { fls_drain(); return -9; }
     fls_cs(0); fls_tx(0x0B);
     fls_tx((uint8_t)(off >> 16)); fls_tx((uint8_t)(off >> 8)); fls_tx((uint8_t)off); fls_tx(0xFF);
     for (uint32_t i = 0; i < n; i++) dst[i] = fls_rx();

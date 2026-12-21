@@ -493,14 +493,21 @@ static void fl_build_coral(bctx_t *b)
 
 /* ---- the body ----------------------------------------------------------------------------------------------- */
 
-static void fl_build(flora_t *f)
+/* The same note has the same colour on HOME and on the Biotron ARP branch. */
+static uint8_t fl_plant_ramp(unsigned note)
 {
     static const uint8_t PLANT_RAMPS[6] = {FL_R_FIRE, FL_R_PEACH, FL_R_ROSE, FL_R_ORCHID, FL_R_SEA, FL_R_SAND};
+    return PLANT_RAMPS[(note % 12u * 7u % 12u) % 6u];
+}
+static uint8_t fl_eye_ramp(uint8_t ramp) { return ramp == FL_R_FIRE ? FL_R_COPPER : FL_R_FIRE; }
+
+static void fl_build(flora_t *f)
+{
     static const uint8_t CORAL_RAMPS[6] = {FL_R_ROSE, FL_R_PEACH, FL_R_FIRE, FL_R_COPPER, FL_R_ORCHID, FL_R_SEA};
     static uint8_t was[FL_MAX_SEG];
     bctx_t b;
     /* the colours go round the circle of fifths: near keys look near */
-    int i, fifth = (f->shape.root % 12) * 7 % 12, home = (f->home % 12) * 7 % 12;
+    int i, home = (f->home % 12) * 7 % 12;
 
     for (i = 0; i < FL_NSLOTS * 8; i++)
         b.next[i / 8][i % 8] = 0;
@@ -510,8 +517,8 @@ static void fl_build(flora_t *f)
         was[i] = f->seg[i].alive;
         f->seg[i].alive = 0;
     }
-    f->key_ramp = f->bloom ? (uint8_t)(f->bloom - 1u) : PLANT_RAMPS[fifth % 6];
-    f->eye_ramp = f->key_ramp == FL_R_FIRE ? FL_R_COPPER : FL_R_FIRE;
+    f->key_ramp = f->bloom ? (uint8_t)(f->bloom - 1u) : fl_plant_ramp(f->shape.root);
+    f->eye_ramp = fl_eye_ramp(f->key_ramp);
     f->body_ramp = CORAL_RAMPS[home % 6];
     if (f->species == FL_SP_CORAL)
         fl_build_coral(&b);

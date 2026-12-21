@@ -28,7 +28,7 @@ static void name_set(uint32_t root, uint32_t mask, int bass_pc, int single, uint
     }
     cf_chord_name((int)root, (uint16_t)mask, bass_pc != (int)root ? bass_pc : -1, &cu_spell, cu_name);
     cu_name_sub[0] = 0;
-    if (cs.chord.quantize != CF_Q_OFF)
+    if (ui_quantize() != CF_Q_OFF)
         cf_numeral(cs.chord.scale, cs.chord.tonic, (int)root, cu_name_sub);
 }
 /* the chord shown: the keys' while they sound, else the sequencer's CHORDS track's while it plays (0.5, the owner:
@@ -72,6 +72,7 @@ static void draw_top_sound(uint32_t part, int xmax)
 
 #include "cf_views.c"                           /* (the heads, the pager, the central pictures) */
 #include "cf_seqv.c"                            /* (the SEQUENCER screens' pictures) */
+#include "cf_bio_vine.c"                       /* shares the little sequencer blossoms */
 #include "cf_dmv.c"                             /* (the drum machine's, 0.6) */
 static void draw_title(const char *t, const char *note);
 /* ------------------------------------------------------------------- FX --- */
@@ -185,11 +186,12 @@ static void draw_home(void)
     char key[16], k2[8];
     flora_render(&flo, &fl_cv);
     draw_plant(Y_VIEW);
+    bio_home_status();
     name_update();
     if (cu_name[0])
         draw_chord_name(6, Y_VIEW + 7, cu_name, cu_name_sub, cu_name_single);   /* (C MAJ's caps are at + 7) */
     /* the key in the corner */
-    if (cs.chord.quantize != CF_Q_OFF) {
+    if (ui_quantize() != CF_Q_OFF) {
         kpc(k2, cs.chord.tonic);
         str_cpy(key, k2, sizeof key);
         str_cpy(key + str_len(key), " ", 2);
@@ -339,18 +341,18 @@ static void draw_edit(void)
 
 static void draw_generic(void)
 {
-    static const char *const PG_GLO[GLO_NPAGE] = {"Display", "MIDI", "OTG & BLE", "Channels", "Play", "Reset"};
+    static const char *const PG_GLO[GLO_NPAGE] = {"Display", "MIDI", "OTG & BLE", "Channels", "Play", "Reset", "BIOTRON"};
     flora_render(&flo, &fl_cv);
     draw_plant(Y_VIEW);
     fb_veil(0, Y_VIEW, FB_W, H_VIEW, FL_BG);   /* (the plant faint: the picture leads) */
     switch (cu.scr) {
     case SCR_GLO: {
         static const char *const H[2] = {"SELECT", "page"};
-        static void (*const V[GLO_NPAGE])(int) = {view_display, view_midi, view_usb, view_midi, view_play, view_reset}; /* (MIDI and
+        static void (*const V[GLO_NPAGE])(int) = {view_display, view_midi, view_usb, view_midi, view_play, view_reset, view_biotron}; /* (MIDI and
                                                                                                * Channels: one picture) */
         uint32_t p = cu.page[SCR_GLO] % GLO_NPAGE;
         draw_head(PG_GLO[p]);
-        draw_pager((int)p, GLO_NPAGE, 1, 0);
+        draw_pager((int)p, screen_pages(SCR_GLO), 1, 0);
         draw_view(V[p]);
         if (p == GLO_OTG) {
             static const char *const BT_H[4] = {"SAVE", "hold", "SELECT", "page"};
@@ -391,12 +393,18 @@ static void draw_generic(void)
     case SCR_ARP: {                              /* the mode; Pattern and Feel; the pattern pictured */
         static const char *const PG[2] = {"Pattern", "Feel"};
         static const char *const H[2] = {"SELECT", "page"};
-        draw_head(CF_ARP_NAME[cs.arp.mode % CF_ARP_NMODES]);
+        if (!bio_arp())
+            draw_head(CF_ARP_NAME[ui_arp_mode() % CF_ARP_NMODES]);
+        else if (bio_arp_head()) {
+            draw_head_note(ui_arp_style() < 8 ? "Notes with variations" : "Duo with variations");
+            draw_view(view_arp);
+            break;
+        }
         draw_pager(cu.page[SCR_ARP] & 1, 2, 1, PG[cu.page[SCR_ARP] & 1]);
-        fb_text_r(&CF_FONT_UI, 234, HEAD_LINE, cu.arp_on ? (cf_grid_shown() ? "on the beat" : "on") : "off",
-                  cu.arp_on ? C_ACC(1) : FL_INK3, 1);
+        fb_text_r(&CF_FONT_UI, 234, HEAD_LINE, ui_arp_on() ? (cf_grid_shown() ? "on the beat" : "on") : "off",
+                  ui_arp_on() ? C_ACC(1) : FL_INK3, 1);
         draw_view(view_arp);
-        draw_hints(H, 1);
+        if (!bio.edit) draw_hints(H, 1);
         break;
     }
     case SCR_SAVE: {                             /* the name being given, its letter under edit; Chord / Bass / Layer */
@@ -457,7 +465,7 @@ static void draw_pop_algo(void)
     fb_text_r(&CF_FONT_UI, x + w - 8, y + 5, ALG_NAME[cs.chord.algo], FL_INK, 1);
     /* the keyboard in small: chord buttons in the accent, roots in grey */
     for (k = 0; k < CF_NKEYS; k++) {
-        int kx, ky, kw, kh, role = cf_key_role(cs.chord.algo, k, 0);
+        int kx, ky, kw, kh, role = cf_key_role_cfg(&cs.chord, k, 0);
         key_box(k, &kx, &ky, &kw, &kh);
         kx = x + 15 + kx * 3 / 4;
         ky = y + 30 + (ky - Y_KEYS) * 3 / 4;
@@ -515,6 +523,36 @@ static void cf_ui_draw(void)
         CFU_MARK(CFU_IDLE);
         return;
     }
+    static uint8_t title_palette, card_settled;
+    bio_poll();
+    int mode=bio.switched && !bio.guide && !bio.intro;
+    int card=(bio.intro || mode) && !cu.upd_left;
+    /* Only reuse the border if we really drew a settled frame. Slower
+     * displays can jump straight from a sliding pose to the charge. */
+    unsigned age=cu.now-(mode?bio.switched:bio.start);
+    int leaving=card && age>=(mode?BIO_MODE_OUT:BIO_SLIDE_OUT);
+    int fixed=card && !leaving && age>=(mode?BIO_MODE_IN:300u);
+    int kind=mode?2:1;
+    int reuse=fixed && card_settled==kind;
+    card_settled=fixed?kind:0;
+    if (title_palette!=card) {
+        title_palette=card;
+        if(card) bio_palette();
+        else cf_palette_build();
+    }
+    if (reuse || (bio.guide && !cu.upd_left && (!card || leaving))) {
+        /* Reveal Living Flower as the card slides down. Never redraw the
+         * underlying instrument page between the cue and the first tip. */
+        if (!reuse) {
+            bio_guide_draw();
+            if (card) bio_dusk();
+        }
+        if (card) bio_overlay(mode);
+        cf_present();
+        if (!card && bio.linked && cf_bio_stats.guide == 'I') cf_bio_stats.guide = '1';
+        CFU_MARK(CFU_IDLE);
+        return;
+    }
     if (cu.scr == SCR_HOME) {
         /* the layout's name, and a padlock for the Lock ones */
         const char *an = cs.chord.algo >= CF_ALG_SIDE ? "Side" : "Top";
@@ -525,7 +563,7 @@ static void cf_ui_draw(void)
             draw_lock(xr + 3, Y_TOP + 3, FL_INK3);
         {
             int x = xr - fb_text_w(&CF_FONT_UI, an, 1) - 6;
-            if (cu.arp_on) {                     /* the arpeggiator plays: a chip before the algorithm */
+            if (ui_arp_on()) {                     /* the arpeggiator plays: a chip before the algorithm */
                 int w = fb_text_w(&CF_FONT_UI, "ARP", 1) + 6;
                 x -= w;
                 fb_rbox(x, Y_TOP + 2, w, 11, 2, C_ACC(1));
@@ -600,6 +638,8 @@ static void cf_ui_draw(void)
                                                   * screen draws it (the owner saw it over the m6 key, 2026-10-19) */
     draw_keys();
     draw_knobs();
+    bio_vine();
+    if (card) { bio_dusk(); bio_overlay(mode); }
     cf_present();
     CFU_MARK(CFU_IDLE);
 }

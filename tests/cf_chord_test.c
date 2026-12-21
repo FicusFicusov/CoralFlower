@@ -246,14 +246,21 @@ int main(void)
     /* keep in Side: an extension button under a held root waits too */
     setup(CF_ALG_SIDE, CF_Q_BASIC, 0, CF_SC_MAJOR);
     C.keep = 1;
-    down(1);
+    CHECK(cf_key_role_cfg(&G, 25, &idx) == CF_ROLE_BUTTON && idx == 0, "old order: M swaps with HOLD");
+    down(25);
     down(7 + 5);
     NOTES("Side, F4 with M: F", 65, 69, 72);
     down(4);
     NOTES("Side, 7 pressed under F (M held): still F", 65, 69, 72);
     up(4);
     up(12);
-    up(1);
+    up(25);
+    down(1); up(1);
+    CHECK(C.out.hold, "old order: same left HOLD as Top");
+    down(7); up(7);
+    NOTES("old order: Side HOLD keeps C", 60);
+    down(1); up(1);
+    CHECK(!C.out.hold && !C.out.sounding, "old order: release");
 
     /* Side: the piano, snapped; quality and extension buttons */
     setup(CF_ALG_SIDE, CF_Q_BASIC, 0, CF_SC_MAJOR);
@@ -311,6 +318,12 @@ int main(void)
     down(7);
     NOTES("C", 60, 64, 67);
     CHECK(C.out.bass_pc == 4, "bass degree 2 of C is E (got %d)", C.out.bass_pc);
+    G.octave++;
+    cf_chord_config(&C, &G);
+    NOTES("OCT+ keeps the voicing in its new register", 72, 76, 79);
+    G.octave--;
+    cf_chord_config(&C, &G);
+    NOTES("OCT- restores the held chord", 60, 64, 67);
     up(7);
     down(12);
     NOTES("F after C, auto: C F A", 60, 65, 69);
@@ -372,8 +385,28 @@ int main(void)
         cf_chord_cfg_t s = G;
         s.algo = CF_ALG_SIDE;
         cf_chord_config(&C, &s);
-        CHECK(!C.out.hold && !C.out.sounding, "Side chosen: HOLD off, nothing held over (Side has no HOLD key)");
+        CHECK(!C.out.hold && !C.out.sounding, "a layout change clears the previous held notes");
         cf_chord_config(&C, &G);
+    }
+
+    for (int a = CF_ALG_SIDE; a <= CF_ALG_SIDE_LOCK; ++a) {
+        cf_chord_defaults(&G);
+        G.algo = (uint8_t)a;
+        G.octave = -CF_OCT_BASE;
+        cf_chord_init(&C, &G);
+        CHECK(cf_key_role_cfg(&G, 25, &idx) == CF_ROLE_BUTTON && cf_is_off(&G, idx),
+              "Side: HOLD on the last upper key");
+        CHECK(cf_key_root_note(&G, 25) == -1, "HOLD does not play F sharp");
+        down(25); up(25);
+        CHECK(C.out.hold && !C.out.sounding && !C.out.buttons, "Side: HOLD alone makes no sound");
+        down(1); down(7); up(7);
+        NOTES("Side: HOLD keeps C major", 60, 64, 67);
+        down(9); up(9);
+        NOTES("Side: held chord follows D", 62, 66, 69);
+        down(25); up(25);
+        CHECK(!C.out.hold && !C.out.sounding, "Side: turn HOLD off");
+        up(1);
+        CHECK(C.out.buttons == (a == CF_ALG_SIDE_LOCK), "Side Lock stays independent");
     }
 
     /* the default order: M6 M7 M9 | s2 s4 | m6 m7 m9 | M m | Off, Off on the last upper key */

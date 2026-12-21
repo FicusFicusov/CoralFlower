@@ -69,6 +69,9 @@ typedef struct {
     uint8_t notes_in;           /* GLO > MIDI > NOTES IN (CF_NI_*): notes in play the parts directly
                                  * (Direct), else they go to the UI as the FM-1's keys or as roots (cf_out.c cf_xq) */
     uint8_t in_ch;              /* .. the channel those two take notes from: 0 every one, 1..16 (GLO > MIDI > IN CH) */
+    uint8_t bio_style, bio_change, bio_seed;
+    uint8_t bio_auto;          /* temporary choices for the live player only */
+    uint8_t pattern_quantize;  /* KEY Follow before the live Biotron override */
 } cf_play_cfg_t;
 
 /* the beat grid the arpeggiator locks to while the metronome's clock runs (cf_out.c cfm_tick writes it): on, where it
@@ -369,6 +372,18 @@ static void cfp_change(uint32_t part, uint8_t *old, uint8_t *pn, const uint8_t *
     *pn = (uint8_t)m;
 }
 
+/* Origin follows the actual key in the chord model, including a root
+ * kept by HOLD. A physical press of the same key takes ownership. */
+static struct {
+    uint32_t roots[(CF_KEY_EXT + 128 + 31) / 32];
+    uint16_t left;                        /* 32768 samples = 743 ms at 44.1 kHz */
+    uint8_t live, automatic, staged;
+} cfp_bio;
+static int cfp_from_plant(unsigned key)
+{
+    return (cfp_bio.roots[key / 32] >> (key & 31u)) & 1u;
+}
+
 #include "cf_arp.c"                                  /* (the arpeggiator: cfa_chord, cfa_tick, cfa_config) */
 
 /* the bass notes of a chord (the keys' model's, or a sequencer step's); _calc: whatever HOME's bass switch says */
@@ -421,7 +436,7 @@ static int cfp_holds(uint32_t part, uint32_t note)
     }
     if (cfa_k.on) {                                  /* (the keys' arpeggiator's notes: the ones that sound; cfa_k by
                                                       * name: a sequencer's may be the one in hand) */
-        if (cfa_k.cur == note)
+        if (cfa_k.cur_on && cfa_k.cur == note)
             return 1;
         for (i = 0; i < cfa_k.sn; i++)
             if (cfa_k.son[i] && cfa_k.snote[i] == note)
@@ -446,7 +461,7 @@ static int cfp_same(const uint8_t *a, int n, const uint8_t *b, int m)
     return 1;
 }
 
-/* the parts follow the chord model. how: 0 a fresh strike (a root key went down), 1 a change under held keys */
+/* the parts follow the chord model. how: 0 a root down, 1 a change, 2 a HOLD press (ARP off): re-strike */
 static void cfp_sync(int how)
 {
     const cf_chord_out_t *o = &cfc.out;
@@ -475,7 +490,9 @@ static void cfp_sync(int how)
                always && !o->single && mv ? 3 : how == 0 ? 0 : 1;
     int bmode = strike && cfp.nb && mb ? 4 : glide && cfp.nb && mb ? notes : always && !cfp.nb && mb && cfp.nlb ? 3 :
                 how == 0 ? 0 : 1;
-    if (m && (!cfp.n || how == 0))
+    if (how == 2)                                    /* HOLD presses use Chord's attack/glide, even at the same pitch */
+        mode = bmode = 4;
+    if (m && (!cfp.n || how != 1))
         cfp.onset++;
 #ifdef CF_TRACE                                      /* (the headless runner, -DCF_TRACE: every change) */
     {
@@ -486,6 +503,8 @@ static void cfp_sync(int how)
         fprintf(stderr, "\n");
     }
 #endif
+    if (cfc.nroots) cfp_bio.live = cfp_from_plant(cfc.root_key[cfc.nroots - 1]);
+    voice_rise = cfp_bio.live ? cfp_bio.left : 0;
     if (cfa_chord(o, m)) {                    /* ARP: the arpeggiator plays part 0; its notes are the chord */
         int i;
         for (i = 0; i < m; i++)
@@ -508,22 +527,30 @@ static void cfp_sync(int how)
     }
     if (!(cfa.latched && !mb))                       /* (LATCH: the bass held under the arpeggio too) */
         cfp_change(1, cfp.bass, &cfp.nb, nb, mb, bmode);
+    voice_rise = 0;
     cfp.serial = o->serial;
 }
 
 #define CFP_GATHER_MS 50u                            /* a button this soon after a root is still that chord's */
 static void cfp_key(int key, int down)
 {
-    int idx, role = key >= CF_KEY_EXT ? CF_ROLE_ROOT : cf_key_role(cfc.cfg.algo, key, &idx);   /* (an outside root) */
+    int idx, role = key >= CF_KEY_EXT ? CF_ROLE_ROOT : cf_key_role_cfg(&cfc.cfg, key, &idx);   /* (an outside root) */
+    if (down && role == CF_ROLE_BUTTON && cf_is_off(&cfc.cfg, idx))
+        cfp_bio.automatic = 0;             /* a manual choice lasts until reconnection */
+    int strike = cfc.hold && !cfa.on && down && (role == CF_ROLE_ROOT ||
+                 (role == CF_ROLE_BUTTON && !cf_is_off(&cfc.cfg, idx)));
     /* RETRIG Wait: a button under held keys waits for the next root; but one pressed or let go just after a root went
      * down (fingers are never quite together) still makes that root's chord */
-    cfc.keep = cfp_cfg.retrig == CF_RT_WAIT &&
+    cfc.keep = !strike && cfp_cfg.retrig == CF_RT_WAIT &&
                (role != CF_ROLE_BUTTON || (uint32_t)(cf_now_ms - cfp.root_ms) >= CFP_GATHER_MS);
     if (role == CF_ROLE_ROOT && down)
         cfp.root_ms = cf_now_ms;
-    if (!cf_chord_key(&cfc, key, down))
-        return;
-    cfp_sync(role == CF_ROLE_ROOT && down ? 0 : 1);
+    if (!cf_chord_key(&cfc, key, down)) {
+        if (!strike || !cfc.out.sounding)
+            return;
+        cfc.out.serial++;                            /* same chord, new press: REC must observe this onset too */
+    }
+    cfp_sync(strike ? 2 : role == CF_ROLE_ROOT && down ? 0 : 1);
 }
 
 static void cfp_config(void)                         /* CFE_CONFIG: the UI's settings */
@@ -545,8 +572,14 @@ static void cfp_config(void)                         /* CFE_CONFIG: the UI's set
         cfp_bo = cfp_cfg.bass_only;
     }
     cfc.keep = cfp_cfg.retrig == CF_RT_WAIT;
+    int octave_changed = cfc.cfg.octave != cfc_shadow.octave;
     cf_chord_config(&cfc, &cfc_shadow);
+    if (cfp_bio.automatic && !cfc.hold) {
+        cfc_hold(&cfc);
+        cfc_resolve(&cfc);
+    }
     cfa_config(cfc.out.sounding);
+    if (octave_changed) garden_octave();
     if (cfa.on != was) {                             /* ARP switched: part 0's notes go to the arpeggiator, or back */
         if (cfa.on)
             for (i = 0; i < cfp.n; i++)
@@ -563,6 +596,7 @@ static void cfp_panic(void)
 {
     uint32_t i;
     cfa_stop();
+    memset(&cfp_bio, 0, sizeof cfp_bio);
     cf_chord_reset(&cfc);
     cf_chord_config(&cfc, &cfc.cfg);
     for (i = 0; i < cfp.n; i++)
@@ -578,6 +612,7 @@ static void cfp_panic(void)
 
 static void cfp_init(void)
 {
+    memset(&cfp_bio, 0, sizeof cfp_bio);
     cf_chord_defaults(&cfc_shadow);
     cf_chord_init(&cfc, &cfc_shadow);
     cfp.n = cfp.nb = 0;

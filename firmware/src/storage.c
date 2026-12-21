@@ -74,19 +74,22 @@ static void st_async_drain(void);
 static int st_async_cached(uint32_t obj, void *dst, uint32_t max);
 #endif
 
-static uint32_t st_crc32(const void *p, uint32_t n)   /* zlib CRC-32, 4 bits per step */
+static uint32_t st_crc32_more(uint32_t c, const void *p, uint32_t n)   /* unfinalized CRC, 4 bits per step */
 {
     static const uint32_t T[16] = {
         0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu, 0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
         0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu, 0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu};
     const uint8_t *b = p;
-    uint32_t c = 0xFFFFFFFFu;
     while (n--) {
         c ^= *b++;
         c = (c >> 4) ^ T[c & 15u];
         c = (c >> 4) ^ T[c & 15u];
     }
-    return ~c;
+    return c;
+}
+static uint32_t st_crc32(const void *p, uint32_t n)
+{
+    return ~st_crc32_more(0xFFFFFFFFu, p, n);
 }
 
 static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset of copy A (0) / B (1) */
@@ -245,7 +248,7 @@ static int st_body(uint32_t obj, uint32_t copy, uint32_t e, const st_hdr_t *h)  
 
 #ifdef ST_LOG_OBJ
 /* a change's records r[0 .. n - 1] onto the record in st_buf (len bytes): 0, or -1 (a run outside it: nothing done) */
-static int st_dapply(const st_drec_t *r, uint32_t n, uint32_t len)
+static int st_dapply_to(const st_drec_t *r, uint32_t n, uint32_t len, uint8_t *dst)
 {
     uint32_t pass, k, p, off, m, i;
     for (pass = 0; pass < 2u; pass++)                  /* (every run checked first, then applied) */
@@ -255,9 +258,14 @@ static int st_dapply(const st_drec_t *r, uint32_t n, uint32_t len)
                 if (p + 3u + m > ST_DPAY || off + m > len)
                     return -1;
                 for (i = 0; pass && i < m; i++)
-                    st_buf[off + i] = r[k].pay[p + 3u + i];
+                    dst[off + i] = r[k].pay[p + 3u + i];
             }
     return 0;
+}
+
+static int st_dapply(const st_drec_t *r, uint32_t n, uint32_t len)
+{
+    return st_dapply_to(r, n, len, st_buf);
 }
 
 /* the changes after whole entry e of a copy, onto its record in st_buf (*h its header; its crc becomes the result's):
@@ -408,17 +416,17 @@ static uint32_t st_free(uint32_t obj, uint32_t copy, uint32_t e)
 /* a logged object's save as a change onto the current record (st_current's, in st_buf; *h its header): 0 written (and
  * read back), 1 it does not fit (too big, or no room after the last record: a whole entry then), < 0 a flash error.
  * The runs: the bytes that differ, two closer than a run's head (3 bytes) taken as one */
-static int st_dprepare(uint32_t obj, int cur, const st_hdr_t *h, const uint8_t *s, uint32_t len,
-                       st_drec_t r[ST_DMAX])
+static int st_dprepare_from(uint32_t obj, int cur, const st_hdr_t *h, const uint8_t *s, uint32_t len,
+                            st_drec_t r[ST_DMAX], const uint8_t *old, uint32_t at, uint16_t cseq)
 {
-    uint32_t n = 0, p = 0, i, j, k, m, at = st_dnext, end = st_sector(obj, (uint32_t)cur) + ST_SECTOR;
+    uint32_t n = 0, p = 0, i, j, k, m, end = st_sector(obj, (uint32_t)cur) + ST_SECTOR;
     for (i = 0; i < sizeof(st_drec_t) * ST_DMAX; i++)
         ((uint8_t *)r)[i] = 0;
     for (i = 0; i < len; i++) {
-        if (s[i] == st_buf[i])
+        if (s[i] == old[i])
             continue;
         for (k = j = i + 1u; j < len && j < k + 3u; j++)
-            if (s[j] != st_buf[j])
+            if (s[j] != old[j])
                 k = j + 1u;                            /* (the run: i .. k - 1) */
         while (i < k) {
             if (p + 4u > ST_DPAY) {                    /* (no room for a byte more: the next record) */
@@ -445,11 +453,16 @@ static int st_dprepare(uint32_t obj, int cur, const st_hdr_t *h, const uint8_t *
     for (j = 0; j < n; j++) {
         r[j].tag = (uint8_t)ST_DTAG;
         r[j].idx = (uint8_t)(j | (j + 1u == n ? 128u : 0u));
-        r[j].cseq = (uint16_t)(st_dcseq + 1u);
+        r[j].cseq = (uint16_t)(cseq + 1u);
         r[j].bseq = h->seq;
         r[j].crc = st_crc32(&r[j], sizeof r[j] - 4u);
     }
     return (int)n;
+}
+static int st_dprepare(uint32_t obj, int cur, const st_hdr_t *h, const uint8_t *s, uint32_t len,
+                       st_drec_t r[ST_DMAX])
+{
+    return st_dprepare_from(obj, cur, h, s, len, r, st_buf, st_dnext, st_dcseq);
 }
 static int st_dput(uint32_t obj, int cur, const st_hdr_t *h, const uint8_t *s, uint32_t len, uint32_t how)
 {

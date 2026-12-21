@@ -11,6 +11,8 @@
  * Felucca's sequencer (seq.c and its satellites) is not in the unit: what the kept files call of it is below, as
  * ChoralRoot's cr_out.c provided it (events_block, midi_event, panic_req, motion_guard ...). */
 
+#include "cf_bio_link.h"
+
 #if !FELUCCA_SEQ
 /* ---------------------------------------------- what seq.c provided --- */
 static volatile uint8_t panic_req;               /* bit per part: its notes released (a sound load, M-UPGRADE) */
@@ -241,6 +243,7 @@ static void events_block(uint32_t n)
         midi_in_overflow = 0;
     }
     for (i = 0; i < NTRK; i++) {
+        uint32_t before = vage;
         if ((pr >> i) & 1u) {
             if (i < 2u)
                 cr_mchan(i)->pedal = 0;
@@ -249,6 +252,16 @@ static void events_block(uint32_t n)
             cf_restrike(i);                      /* (the keys' held notes on the new sound) */
         }
         engine_block(&trk[i]);                   /* engine switch: fade, then switch (voice.c) */
+        /* A sound change or a stolen voice can defer a live attack until
+         * here, outside cfp_sync. Only tag newly started plant voices. */
+        if (vage != before && cfp_bio.left && cfp_bio.live && (i == cfp_cp || i == 1u)) {
+            for (unsigned j = 0; j < NVOICE; ++j) {
+                voice_t *v = &trk[i].v[j];
+                if (v->gate && (int32_t)(v->age - before) > 0 &&
+                    cfp_holds(i, v->note) && !sqp_holds(i, v->note))
+                    v->rise = cfp_bio.left;
+            }
+        }
     }
 }
 #endif /* !FELUCCA_SEQ */
@@ -271,6 +284,9 @@ enum {
     CFE_DRUM,         /* the drum machine (cf_drum.c): a 0 stop, 1 play rhythm b (or next at the bar line), 2 the one
                        * playing's kit and SWING, 3 REC in the SEQUENCER: pattern b, track v, after the rhythm's bar,
                        * 4 a take under the rhythm: pattern b (its DRUMS the rhythm) takes over now. v: kit | SWING << 8 */
+    CFE_BIO_KEY,      /* a: player key, including CF_KEY_EXT for Roots */
+    CFE_BIO_HELD,     /* part of the initial chord, play together on READY */
+    CFE_BIO_ATTACH, CFE_BIO_READY, CFE_BIO_RELEASE, CFE_BIO_DETACH,
 };
 typedef struct { uint8_t op, a, b, rsv; int16_t v; } cf_ev_in_t;   /* (CFE_KEY: a key, b its age in ms, v down) */
 #define CF_EVQ 128u                              /* a power of two */
@@ -508,7 +524,7 @@ static void cf_click_mix(int32_t *out, uint32_t n)
  * roots: cf_ui.c cf_ui_pump). One producer (the audio ISR), one consumer (the main loop); a full queue drops a note-on
  * (its note-off then finds nothing down) */
 #define CF_XQ 64u                                /* a power of two */
-static uint16_t cf_xq[CF_XQ];                    /* note | down << 7 */
+static uint16_t cf_xq[CF_XQ];                    /* note | down << 7 | source << 8 | Biotron << 11 */
 static uint32_t cf_xq_ms[CF_XQ];                 /* when it came (fm1_ms) */
 static volatile uint32_t cf_xq_w, cf_xq_r;
 static volatile uint32_t cf_xlost_w[3];
@@ -520,7 +536,8 @@ static void cf_xq_put(uint32_t note, uint32_t down, uint32_t ms, uint32_t source
         return;
     if (w - cf_xq_r >= CF_XQ)
         cf_xq_r++;                               /* (a note-off never lost: the oldest goes) */
-    cf_xq[w % CF_XQ] = (uint16_t)(note | (down ? 0x80u : 0u) | (cf_midi_source_bit(source) << 8));
+    cf_xq[w % CF_XQ] = (uint16_t)(note | (down ? 0x80u : 0u) | (cf_midi_source_bit(source) << 8) |
+                     (source == 1u && cf_bio_link ? 0x800u : 0u));
     cf_xq_ms[w % CF_XQ] = ms;
     RING_PUBLISH();
     cf_xq_w = w + 1u;
@@ -629,6 +646,38 @@ static void cf_bcq_release(int all)
         cf_clock_event(cf_bcq_ev[k] & 0xFFu, cf_bcq_ev[k] >> 8, ms, 3u);
     }
 }
+/* A Biotron streams several MIDI channels concurrently. Merge a pitch only
+ * until its last channel releases it. CC90 is a sensor, never an FX edit. */
+static volatile uint32_t bio_cc_ms;
+static volatile uint8_t bio_cc, bio_cc_seen;
+static uint16_t bio_channels[128] __attribute__((section(".pool")));
+static void bio_input(uint32_t st, uint32_t n, uint32_t v, uint32_t ms)
+{
+    uint16_t bit = (uint16_t)(1u << (st & 15u));
+    uint32_t kind = st & 0xf0u;
+    if (kind == 0xb0u && n == 90) {
+        cf_bio_received |= 2u;
+        cf_bio_stats.controls++;
+        bio_cc = (uint8_t)v;
+        bio_cc_ms = ms;
+        bio_cc_seen = 1;
+    } else if (kind == 0xb0u && (n == 120 || n == 123)) {
+        for (unsigned i = 0; i < 128; ++i)
+            if ((bio_channels[i] & bit) && !(bio_channels[i] &= ~bit))
+                cf_xq_put(i, 0, ms, 1);
+    } else if (kind == 0x80u || kind == 0x90u) {
+        uint16_t prev = bio_channels[n];
+        if (kind == 0x90u && v) {
+            cf_bio_received |= 1u;
+            cf_bio_stats.notes++;
+            cf_bio_stats.last_note = ms;
+            bio_channels[n] |= bit;
+        }
+        else bio_channels[n] &= ~bit;
+        if ((prev != 0) != (bio_channels[n] != 0)) cf_xq_put(n, bio_channels[n] != 0, ms, 1);
+    }
+}
+
 static void cf_midi_in(void)
 {
     uint32_t w = mi_w;
@@ -636,6 +685,8 @@ static void cf_midi_in(void)
     uint8_t en[2] = {1, 1}, ch[2];
     if (lost & 1u) {
         usb_midi_lost = 0;
+        memset(bio_channels, 0, sizeof bio_channels);
+        bio_cc_seen = 0;
         cf_midi_source_release(1u);
     }
     if (lost & 4u) {
@@ -665,6 +716,10 @@ static void cf_midi_in(void)
             continue;                          /* unsupported source */
         if (lost & cf_midi_source_bit(midi_in_source[at]))
             continue;                          /* stale events of the lost source only */
+        if (midi_in_source[at] == 1u && cf_bio_link) {
+            bio_input(status, d1, d2, midi_in_ms[at]);
+            continue;
+        }
         if (status >= 0xF8u || status == 0xF2u) {
             if (midi_in_source[at] == 3u) {      /* (Bluetooth: held to its time, cf_bcq_release) */
                 if (cf_bcq_w - cf_bcq_r >= CF_BCQ)
@@ -701,23 +756,82 @@ static void cf_midi_in(void)
 /* ------------------------------------------------------- the audio side --- */
 static volatile uint8_t cf_ready;
 
+/* Key-ups precede this event. Drop only plant roots that HOLD would
+ * otherwise keep. A player's own HOLD or an unrelated latch survives. */
+static void cfp_bio_release(int detach)
+{
+    int removed = 0, kept = 0;
+    for (int i = 0; i < cfc.nroots; ++i) {
+        if (!cfc.root_down[i] && cfp_from_plant(cfc.root_key[i])) {
+            removed = 1;
+            continue;
+        }
+        cfc.root_key[kept] = cfc.root_key[i];
+        cfc.root_down[kept++] = cfc.root_down[i];
+    }
+    cfc.nroots = (uint8_t)kept;
+    if (detach && cfp_bio.automatic && cfc.hold) {
+        cfc_hold(&cfc);
+        removed = 1;
+    }
+    if (!cfc.nroots && cfp_bio.live && (cfa.n || cfa.garden_started)) {
+        cfa_stop();
+        removed = 1;
+    }
+    memset(cfp_bio.roots, 0, sizeof cfp_bio.roots);
+    cfp_bio.live = cfp_bio.staged = 0;
+    if (detach) cfp_bio.automatic = cfp_bio.left = 0;
+    if (removed) {
+        cfc_resolve(&cfc);
+        cfp_sync(1);
+    }
+}
+
 static void cf_apply(const cf_ev_in_t *e)
 {
     switch (e->op) {
+    case CFE_BIO_ATTACH:
+        if (!cfc.hold) {
+            cfp_bio.automatic = 1;
+            cfc_hold(&cfc);
+            cfc_resolve(&cfc);
+        }
+        break;
+    case CFE_BIO_READY:
+        cfp_bio.left = 32768u;
+        if (cfp_bio.staged) {
+            cfp_bio.staged = 0;
+            cfp_sync(1);
+        }
+        break;
+    case CFE_BIO_RELEASE:
+    case CFE_BIO_DETACH:
+        cfp_bio_release(e->op == CFE_BIO_DETACH);
+        break;
     case CFE_KEY:
-        if (e->v) {
-            sqp.rage = e->b;                     /* (its age, ms: a take puts it back where it was played) */
-            sqp_pre.key_ms = cf_now_ms - e->b;
-        }
-        cfp_key(e->a, e->v);
-        break;
     case CFE_ROOT:
+    case CFE_BIO_HELD:
+    case CFE_BIO_KEY: {
+        uint32_t key = e->a + (e->op == CFE_ROOT ? CF_KEY_EXT : 0u);
+        if (key >= CF_KEY_EXT + 128u) break;
         if (e->v) {
-            sqp.rage = e->b;
+            uint32_t bit = 1u << (key & 31u);
+            if (e->op == CFE_BIO_KEY || e->op == CFE_BIO_HELD) cfp_bio.roots[key/32] |= bit;
+            else cfp_bio.roots[key/32] &= ~bit;
+            sqp.rage = e->b;                     /* its age, ms: a take puts it back where it was played */
             sqp_pre.key_ms = cf_now_ms - e->b;
         }
-        cfp_key(CF_KEY_EXT + e->a, e->v);
+        if (e->op == CFE_BIO_HELD) {
+            /* One chord at the end of the title. Starting the player
+             * per key would cut its first ARP note in the same block. */
+            int idx;
+            if (key >= CF_KEY_EXT || cf_key_role_cfg(&cfc.cfg, key, &idx) == CF_ROLE_ROOT)
+                cfp.root_ms = cf_now_ms;
+            cfc.keep = 0;
+            if (cf_chord_key(&cfc, key, 1)) cfp_bio.staged = 1;
+        } else cfp_key(key, e->v);
         break;
+    }
     case CFE_CONFIG: cfp_config(); break;
     case CFE_PANIC:
         sqp_stop();
@@ -827,6 +941,7 @@ static void cf_audio_block(uint32_t n)
 #if CF_VLOAD
     t1 = t0;
 #endif
+    if (cfp_bio.left) cfp_bio.left = cfp_bio.left > n ? cfp_bio.left - n : 0;
     while (cf_evq_r != w) {
         cf_apply(&cf_evq[cf_evq_r % CF_EVQ]);
         cf_evq_r++;
@@ -870,7 +985,7 @@ static void cf_audio_block(uint32_t n)
 typedef struct {
     cf_chord_out_t out;          /* the chord model's answer */
     uint8_t n, note[CF_MAX_NOTES], nb, bass[2];
-    uint8_t onset;
+    uint8_t onset, plant_live;
     uint8_t beat, metro_on, running;
     uint32_t beats_done, beat_ms, now_ms;
     uint32_t keys_held;          /* bit k: key k is down in the chord model's view */
@@ -910,6 +1025,7 @@ static void cf_snapshot(void)
     cf_sn.bass[0] = cfp.bass[0];
     cf_sn.bass[1] = cfp.bass[1];
     cf_sn.onset = cfp.onset;
+    cf_sn.plant_live = cfp_bio.live;
     cf_sn.arp_on = cfa.on;
     cf_sn.arp_latched = cfa.latched;
     cf_sn.arp_steps = cfa.steps;
